@@ -65,6 +65,54 @@ sys_wait_nohang:
     shl $1, %rax; or $1, %rax
     leave; ret
 
+# --- wait_pid_status(pid) -> child exit code (tagged int) ---
+.global sys_wait_pid_status
+sys_wait_pid_status:
+    push %rbp
+    mov %rsp, %rbp
+    sub $16, %rsp
+    sar $1, %rdi
+    mov %rdi, %r8
+    movl $0, -4(%rbp)
+
+.Lwps_retry:
+    mov $61, %rax
+    mov %r8, %rdi
+    lea -4(%rbp), %rsi
+    xor %rdx, %rdx
+    xor %r10, %r10
+    syscall
+    cmp $-4, %rax
+    je .Lwps_retry
+    cmp $0, %rax
+    jl .Lwps_err
+
+    movl -4(%rbp), %eax
+    mov %eax, %ecx
+    and $0x7f, %ecx
+    test %ecx, %ecx
+    jnz .Lwps_signaled
+    shr $8, %eax
+    and $0xff, %eax
+    jmp .Lwps_tag
+
+.Lwps_signaled:
+    lea 128(%rcx), %eax
+
+.Lwps_tag:
+    movslq %eax, %rax
+    shl $1, %rax
+    or $1, %rax
+    leave
+    ret
+
+.Lwps_err:
+    mov $-1, %rax
+    shl $1, %rax
+    or $1, %rax
+    leave
+    ret
+
 # --- sleep(seconds) ---
 .global sys_sleep
 sys_sleep:

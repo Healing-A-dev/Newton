@@ -5,6 +5,7 @@ using ast
 using cli
 using lexer
 using parser
+using optimizer
 using codegen
 using serializer
 
@@ -15,25 +16,22 @@ set SCRIPT_PATH*: $HOME << "/.newton/bin/newton@core__script.component"
 set NEWTON_LSP*: $HOME << "/.newton/bin/newton-lsp"
 
 fun getNewtonLibPath:
-	set local_lib: $PWD << "/src/Newton/lib/libnewton.o"
-	if (fileExists $local_lib):
-		return $local_lib
+	if (fileExists "src/Newton/lib/libnewton.o"):
+		return "src/Newton/lib/libnewton.o"
 	end
 	return $HOME << "/.newton/lib/libnewton.o"
 end
 
 fun getNewtonWinLibPath:
-	set local_lib: $PWD << "/src/Newton/lib/libnewton.a"
-	if (fileExists $local_lib):
-		return $local_lib
+	if (fileExists "src/Newton/lib/libnewton.a"):
+		return "src/Newton/lib/libnewton.a"
 	end
 	return $HOME << "/.newton/lib/libnewton.a"
 end
 
 fun getGvmDirPath:
-	set local_gvm: $PWD << "/toolchains/gvm"
-	if (fileExists $local_gvm):
-		return $local_gvm
+	if (fileExists "toolchains/gvm/gvm"):
+		return "toolchains/gvm"
 	end
 	return $HOME << "/.newton/toolchains/gvm"
 end
@@ -58,7 +56,8 @@ fun compile: @args input_file, output_file, e
 	if $input_file == 0: input_file: "" end
 	set update_argv: "Std_Base_newton_update_argv \"" << $input_file << "\"\n"
 	if (string.endsWith $input_file, ".nts") or $e{"isScript"}:
-		@quit (os.execute $SCRIPT_PATH << " " << $input_file << " " << (collection.join $argv, " "))
+		set script_args: collection.slice $argv, 1, (sizeof $argv) - 1
+		@quit (os.execute $SCRIPT_PATH << " " << $input_file << " " << (collection.join $script_args, " "))
 	end
 
 	errors.currentCompilingFile: $input_file
@@ -75,6 +74,37 @@ fun compile: @args input_file, output_file, e
 
 	if not $e{"noStdlib"}:
 		parser.injectPrelude $ast_root
+		if $update_argv != "":
+			set updTokens: lexer.lex $update_argv
+			set updParser: parser.newParser $updTokens
+			set updAst: parser.parseProgram $updParser
+			set curStmts: $ast_root{"stmts"}
+			set cn: sizeof $curStmts
+			set insertIdx: $cn
+			for &si, 0, $cn, 1:
+				set cs: $curStmts{$si}
+				if $cs{"kind"} == $enum.nkGlobalDecl and $cs{"varName"} == "argv":
+					insertIdx: $si + 1
+					break
+				end
+			end
+			set merged: []
+			for &mi, 0, $insertIdx, 1:
+				push $merged, $curStmts{$mi}
+			end
+			set un: sizeof $updAst{"stmts"}
+			for &ui, 0, $un, 1:
+				push $merged, $updAst{"stmts"}{$ui}
+			end
+			for &ti, $insertIdx, $cn, 1:
+				push $merged, $curStmts{$ti}
+			end
+			ast_root{"stmts"}: $merged
+		end
+	end
+
+	if not $e{"noOpt"}:
+		ast_root: optimizer.optimize $ast_root
 	end
 
 	set bytecode: codegen.compile $ast_root

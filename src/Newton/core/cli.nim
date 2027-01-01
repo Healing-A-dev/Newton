@@ -1,6 +1,6 @@
 import os, strutils, osproc
 
-const VERSION*: string = "0.6.1 [BETA]"
+const VERSION*: string = "0.8.0 [BETA]"
 
 type STATES* = tuple [
     State: string,
@@ -16,6 +16,7 @@ type STATES* = tuple [
     TargetOS: string,
     isScript: bool,
     noStdlib: bool,
+    noOpt: bool,
 ]
 
 const helpMessage: string = """
@@ -45,6 +46,7 @@ advanced flags:
    --link-C             > Link with C.
    --script             > Treat the given file as a newton script file (.nts).
    --noStdlib           > Prevents the standard library from being automatically imported.
+   --no-opt             > Disable AST dead-code elimination and optimizer passes.
    -L                   > Specify a library search directory (-L <dir>).
    -l                   > Specify a file or library to link with (-l <file.o>).
    -O                   > Compile to an object file.
@@ -92,6 +94,7 @@ proc parseArgs*(ARGS: seq[string]): STATES =
   DATA.State = "build"
   DATA.isScript = false
   DATA.noStdlib = false
+  DATA.noOpt = false
 
   proc addLinkCFlags() =
     if not linkedC:
@@ -117,12 +120,18 @@ proc parseArgs*(ARGS: seq[string]): STATES =
      initProject(pName)
   elif cmd == "run":
      DATA.State = "run"
-     if ARGS.len > 1 and not ARGS[1].startsWith("-"): DATA.Input = ARGS[1]
-     counter = 2
+     if ARGS.len > 1 and not ARGS[1].startsWith("-"):
+       DATA.Input = ARGS[1]
+       counter = 2
+     else:
+       counter = 1
   elif cmd == "build":
      DATA.State = "build"
-     if ARGS.len > 1 and not ARGS[1].startsWith("-"): DATA.Input = ARGS[1]
-     counter = 2
+     if ARGS.len > 1 and not ARGS[1].startsWith("-"):
+       DATA.Input = ARGS[1]
+       counter = 2
+     else:
+       counter = 1
   elif cmd == "help":
     echo helpMessage
     quit(0)
@@ -137,8 +146,11 @@ proc parseArgs*(ARGS: seq[string]): STATES =
     quit(0)
   else:
      # Fallback to old behavior for backwards compatibility
-     if not cmd.startsWith("-"): DATA.Input = cmd
-     counter = 1
+     if not cmd.startsWith("-"):
+       DATA.Input = cmd
+       counter = 1
+     else:
+       counter = 0
 
   while counter < ARGS.len:
     let arg = ARGS[counter]
@@ -178,6 +190,8 @@ proc parseArgs*(ARGS: seq[string]): STATES =
       addLinkCFlags()
     of "--noStdlib":
       DATA.noStdlib = true
+    of "--no-opt":
+      DATA.noOpt = true
     of "--script":
       DATA.isScript = true
     of "-O":
@@ -233,6 +247,7 @@ proc parseArgs*(ARGS: seq[string]): STATES =
                   let flagVal = val.toLowerAscii()
                   if flagVal == "true":
                       if key == "noStdlib":  DATA.noStdlib = true
+                      elif key == "no-opt" or key == "noOpt": DATA.noOpt = true
                       elif key == "script":  DATA.isScript = true
                       elif key == "verbose": DATA.Verbose  = "-verbose:true"
                       elif key == "link-C":

@@ -1,6 +1,6 @@
 using std::os
 
-set VERSION*: "0.7.0 [BETA]"
+set VERSION*: "0.8.0 [BETA]"
 
 set STATES*: (
     State: "",
@@ -15,7 +15,8 @@ set STATES*: (
     Verbose: "",
     TargetOS: "",
     isScript: false,
-    noStdlib: false
+    noStdlib: false,
+    noOpt: false
 )
 
 fun printHelpMessage:
@@ -42,6 +43,7 @@ fun printHelpMessage:
     @println "   --link-C             > Link with C."
     @println "   --script             > Treat the given file as a newton script file (.nts)."
     @println "   --noStdlib           > Prevents the standard library from being automatically imported."
+    @println "   --no-opt             > Disable AST dead-code elimination and optimizer passes."
     @println "   -L                   > Specify a library search directory (-L <dir>)."
     @println "   -l                   > Specify a file or library to link with (-l <file.o>)."
     @println "   -O                   > Compile to an object file."
@@ -88,19 +90,19 @@ fun addLinkCFlags: @args linkedC
         push $cli.STATES{"LinkerFiles"}, "-l:-lc"
         push $cli.STATES{"LinkerFiles"}, "-l:-lm"
         push $cli.STATES{"LinkerFiles"}, "-l:--dynamic-linker"
-        push $cli.STATES{"LinkerFiles"}, "-l:/lib64/ld-linux-x86_64.so.2"
+        push $cli.STATES{"LinkerFiles"}, "-l:/lib64/ld-linux-x86-64.so.2"
     end
     return true
 end
 
 
 fun parseArgs: @args ARGS
-    set [counter, linkedC, working_directory]: [0, false, (os.getenv "PWD")]
+    set [counter, linkedC]: [0, false]
 
     cli.STATES{"TargetOS"}: os.host
     cli.STATES{"State"}: "build"
 
-    if (sizeof $ARGS) == 1:
+    if (sizeof $ARGS) <= 1:
         cli.printHelpMessage
         @quit 1
     end
@@ -109,22 +111,28 @@ fun parseArgs: @args ARGS
 
     if $cmd == "init":
         set pName: "newton_project"
-        if (sizeof $ARGS) > 1:
+        if (sizeof $ARGS) > 2:
             pName: $ARGS{2}
         end
         cli.initProject $pName
     elseif $cmd == "run":
         cli.STATES{"State"}: "run"
-        if (sizeof $ARGS) > 2 and not (string.startsWith $ARGS{1}, "-"):
-            cli.STATES{"Input"}: $ARGS{2}
+        counter: 2
+        if (sizeof $ARGS) > 2:
+            if not (string.startsWith $ARGS{2}, "-"):
+                cli.STATES{"Input"}: $ARGS{2}
+                counter: 3
+            end
         end
-        counter: 3
     elseif $cmd == "build":
         cli.STATES{"State"}: "build"
-        if (sizeof $ARGS) > 2 and not (string.startsWith $ARGS{1}, "-"):
-            cli.STATES{"Input"}: $ARGS{2}
+        counter: 2
+        if (sizeof $ARGS) > 2:
+            if not (string.startsWith $ARGS{2}, "-"):
+                cli.STATES{"Input"}: $ARGS{2}
+                counter: 3
+            end
         end
-        counter: 3
     elseif $cmd == "version":
         @println "newton {}", $cli.VERSION
         @quit
@@ -141,6 +149,8 @@ fun parseArgs: @args ARGS
         if not (string.startsWith $cmd, "-"):
             cli.STATES{"Input"}: $cmd
             counter: 2
+        else:
+            counter: 1
         end
     end
 
@@ -183,6 +193,8 @@ fun parseArgs: @args ARGS
             cli.STATES{"Verbose"}: "-verbose:true"
         elseif $arg == "--noStdlib":
             cli.STATES{"noStdlib"}: true
+        elseif $arg == "--no-opt":
+            cli.STATES{"noOpt"}: true
         elseif $arg == "--script":
             cli.STATES{"isScript"}: true
         elseif $arg == "-O":
@@ -205,64 +217,63 @@ fun parseArgs: @args ARGS
     end
 
     ; Auto-detect .Newtonproj.toml and auto-link packages
-    if (fileExists $working_directory << "/.Newtonproj.toml") and $cli.STATES{"Input"} == "":
+    if (fileExists ".Newtonproj.toml") and $cli.STATES{"Input"} == "":
         set [current_section, line_num]: ["", 0]
-        set newtonproj: string.split (readfile $working_directory << "/.Newtonproj.toml"), "\n"
+        set newtonproj: string.split (readfile ".Newtonproj.toml"), "\n"
 
         while $line_num < (sizeof $newtonproj):
             set line: string.stripWhitespace $newtonproj{$line_num}
+            line_num: $line_num + 1
 
-            if $line == "" or (string.startsWith $line, "#"):
-                line_num: $line_num + 1
-                line: string.stripWhitespace $newtonproj{$line_num}
-            end
-
-            if (string.startsWith $line, "[") and (string.endsWith $line, "]"):
-                current_section: string.lower (string.sub $line, 1, (sizeof $line) - 2)
-                line_num: $line_num + 1
-                line: string.stripWhitespace $newtonproj{$line_num}
-            end
-
-            if $current_section == "build":
-                @println "\x1b[96m#build-step\x1b[0m " << $line
-                set exit_code: os.execute $line
-                if $exit_code != 0:
-                    @println "\x1b[91m#build-error\x1b[0m Command failed: " << $line
-                    @quit 1
-                end
-            elseif $current_section == "linkerfiles":
-                push $cli.STATES, "-l:" << $line
-            end
-
-            set parts: string.split $line, "="
-            if (sizeof $parts) == 2:
-                set key: string.stripWhitespace $parts{0}
-                set val: string.stripWhitespace $parts{1}
-
-                if $current_section == "project":
-                    if $key == "entrypoint" and $cli.STATES{"Input"} == "":
-                        cli.STATES{"Input"}: cli.stripQuotes $val
-                    elseif $key == "name" and $cli.STATES{"Output"} == "":
-                        cli.STATES{"Output"}: "bin/" << (cli.stripQuotes $val)
+            if $line != "" and not (string.startsWith $line, "#"):
+                if (string.startsWith $line, "[") and (string.endsWith $line, "]"):
+                    current_section: string.lower (string.sub $line, 1, (sizeof $line) - 2)
+                elseif $current_section == "build":
+                    @println "\x1b[96m#build-step\x1b[0m " << $line
+                    set exit_code: os.execute $line
+                    if $exit_code != 0:
+                        @println "\x1b[91m#build-error\x1b[0m Command failed: " << $line
+                        @quit 1
                     end
-                elseif $current_section == "flags":
-                    set flag_val: string.lower $val
-                    if $flag_val == "true":
-                        match $key:
-                            "noStdlib" -> cli.STATES{"noStdlib"}: true
-                            "script"   -> cli.STATES{"isScript"}: true
-                            "verbose"  -> cli.STATES{"Verbose"}: "-verbose:true"
-                            "link-C"   -> linkedC: cli.addLinkCFlags $linkedC
+                elseif $current_section == "linkerfiles":
+                    push $cli.STATES{"LinkerFiles"}, "-l:" << $line
+                else:
+                    set parts: string.split $line, "="
+                    if (sizeof $parts) >= 2:
+                        set key: string.stripWhitespace $parts{0}
+                        set val_raw: $parts{1}
+                        for &pi, 2, (sizeof $parts), 1:
+                            val_raw: $val_raw << "=" << $parts{$pi}
+                        end
+                        set val: string.stripWhitespace $val_raw
+
+                        if $current_section == "project":
+                            if $key == "entrypoint" and $cli.STATES{"Input"} == "":
+                                cli.STATES{"Input"}: cli.stripQuotes $val
+                            elseif $key == "name" and $cli.STATES{"Output"} == "":
+                                cli.STATES{"Output"}: "bin/" << (cli.stripQuotes $val)
+                            end
+                        elseif $current_section == "flags":
+                            set flag_val: string.lower (cli.stripQuotes $val)
+                            if $flag_val == "true":
+                                match $key:
+                                    "noStdlib" -> cli.STATES{"noStdlib"}: true
+                                    "no-opt"   -> cli.STATES{"noOpt"}: true
+                                    "noOpt"    -> cli.STATES{"noOpt"}: true
+                                    "script"   -> cli.STATES{"isScript"}: true
+                                    "verbose"  -> cli.STATES{"Verbose"}: "-verbose:true"
+                                    "link-C"   -> linkedC: cli.addLinkCFlags $linkedC
+                                end
+                            end
+                        elseif $current_section == "packages":
+                            set pkg_obj: "packages/" << $key << ".o"
+                            if (fileExists $pkg_obj):
+                                push $cli.STATES{"LinkerFiles"}, "-l:" << $pkg_obj
+                            end
                         end
                     end
-                elseif $current_section == "packages":
-                    set pkg_obj: "packages/" << $key << ".o"
-                    if (fileExists $pkg_obj):
-                        push $cli.STATES, "-l:" << $pkg_obj
-                    end
                 end
             end
-            line_num: $line_num + 1
         end
     end
 

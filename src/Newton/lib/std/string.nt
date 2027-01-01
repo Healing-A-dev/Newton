@@ -82,24 +82,15 @@ fun splitToMap: @args str, delim
 end
 
 fun reverse: @args string_val
-  if (typeof $string_val) != "string":
-      die "In function 'string.reverse' | Expected type 'string' for argument #1; got " << (typeof $string_val), 1
-  end
-	set characters: []
-	set reversing_string: ""
-	set length_of_string: sizeof $string_val
-	set _length_of_string: $length_of_string
-
-	while (sizeof $characters) < $length_of_string:
-		set sub_value: substring $string_val, (sizeof $characters), 1
-		characters{(sizeof $characters)}: $sub_value
+	if (typeof $string_val) != "string":
+		die "Int function 'string.reverse' | Expected type 'string'; got " << (typeof $string_val), 1
 	end
-
-	while $length_of_string > 0:
-		reversing_string: $reversing_string << string $characters{$length_of_string - 1}
-		length_of_string: $length_of_string - 1
+	set reversed_string: ""
+	set string_size: (sizeof $string_val)
+	for &s, 0, $string_size + 1, 1:
+		reversed_string: $reversed_string << (__string_char $string_val{$string_size - $s})
 	end
-	return ["ok", $reversing_string]
+	return ["ok", $reversed_string]
 end
 
 fun sub: @args str_val, _start, _end

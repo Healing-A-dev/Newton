@@ -64,3 +64,11 @@ sys_wait_nohang:
     shl $1, %rax
     or $1, %rax
     leave; ret
+
+.global sys_wait_pid_status
+sys_wait_pid_status:
+    push %rbp; mov %rsp, %rbp
+    mov $-1, %rax
+    shl $1, %rax
+    or $1, %rax
+    leave; ret

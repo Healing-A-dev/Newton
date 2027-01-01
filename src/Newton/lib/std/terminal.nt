@@ -33,24 +33,24 @@ end
 
 fun error:
     @args msg
-    set res: $terminal.RED << "[ERROR] " << $terminal.RESET << $msg
+    set res: $terminal.RED << "#error " << $terminal.RESET << $msg
     return ["ok", $res]
 end
 
 fun success:
     @args msg
-    set res: $terminal.GREEN << "[SUCCESS] " << $terminal.RESET << $msg
+    set res: $terminal.GREEN << "#success " << $terminal.RESET << $msg
     return ["ok", $res]
 end
 
 fun warning:
     @args msg
-    set res: $terminal.YELLOW << "[WARNING] " << $terminal.RESET << $msg
+    set res: $terminal.YELLOW << "#warning " << $terminal.RESET << $msg
     return ["ok", $res]
 end
 
 fun debug:
 	@args msg
-	set res: $terminal.CYAN << "[DEBUG] " << $terminal.RESET << $msg
+	set res: $terminal.CYAN << "#debug " << $terminal.RESET << $msg
 	return ["ok", $res]
 end

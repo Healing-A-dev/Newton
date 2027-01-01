@@ -1,5 +1,5 @@
 ; Filename: serializer.nt
-; Description: Binary GVT bytecode serializer for Newton self-hosting
+; Description: Binary GVT v2 bytecode serializer for Newton self-hosting
 using errors
 
 fun parseOpcode: @args op
@@ -14,45 +14,52 @@ fun parseOpcode: @args op
 			val: $val + (($a - 65) + 10)
 		end
 	end
-	return [@ok, $val]
+	return $val
 end
 
 fun serializeToBinary: @args filename, bytecode
 	set fd: sys_open $filename, 577
 	if $fd < 0:
 		errors.err "Could not open binary file for writing: '" << $filename << "'", 0, "", ""
-		return [@ok, 0]
+		return 0
 	end
 
 	set bytes: []
+	set bLen: 0
 
 	; Magic "GVM"
-	push $bytes, 71
-	push $bytes, 86
-	push $bytes, 77
-
-	; Version 1
-	push $bytes, 1
+	bytes{0}: 71
+	bytes{1}: 86
+	bytes{2}: 77
+	; Version 2 (GVM V2 Register Bytecode)
+	bytes{3}: 2
 
 	; Instruction count (uint32, little-endian)
 	set count: sizeof $bytecode
-	push $bytes, ($count % 256)
-	push $bytes, (($count >> 8) % 256)
-	push $bytes, (($count >> 16) % 256)
-	push $bytes, (($count >> 24) % 256)
+	bytes{4}: $count % 256
+	bytes{5}: ($count >> 8) % 256
+	bytes{6}: ($count >> 16) % 256
+	bytes{7}: ($count >> 24) % 256
+	bLen: 8
+
+	; Cache base-36 opcode byte lookups
+	set opCache: ()
 
 	for &i, 0, $count, 1:
 		set instr: $bytecode{$i}
-		set parts: []
+		set parts: $instr
 		if (typeof $instr) == "string":
 			parts: string.split $instr, " "
-		else:
-			parts: $instr
 		end
 
 		set opStr: $parts{0}
-		set opByte: serializer.parseOpcode $opStr
-		push $bytes, $opByte
+		set opByte: $opCache{$opStr}
+		if $opByte == 0 and $opStr != "00":
+			opByte: serializer.parseOpcode $opStr
+			opCache{$opStr}: $opByte
+		end
+		bytes{$bLen}: $opByte
+		bLen: $bLen + 1
 
 		set numParts: sizeof $parts
 		for &argIdx, 1, 4, 1:
@@ -61,26 +68,27 @@ fun serializeToBinary: @args filename, bytecode
 				arg: $parts{$argIdx}
 			end
 			set argLen: sizeof $arg
-			push $bytes, $argLen
+			bytes{$bLen}: $argLen
+			bLen: $bLen + 1
 			for &cIdx, 0, $argLen, 1:
-				push $bytes, $arg{$cIdx}
+				bytes{$bLen}: $arg{$cIdx}
+				bLen: $bLen + 1
 			end
 		end
 
 		; Flush chunks to avoid array heap limits
-		if (sizeof $bytes) >= 8192:
+		if $bLen >= 8192:
 			__file_write_bin $fd, $bytes
 			bytes: []
+			bLen: 0
 		end
 	end
 
 	; Flush remaining bytes
-	if (sizeof $bytes) > 0:
+	if $bLen > 0:
 		__file_write_bin $fd, $bytes
-		bytes: []
 	end
 
 	sys_close $fd
-	return [@ok, 1]
+	return 1
 end
-

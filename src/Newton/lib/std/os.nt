@@ -54,10 +54,12 @@ fun execute: @args cmd
 
   set pid: proc_fork 0
   if $pid == 0:
-      status: sys_exec $commands
-      proc_exit 1
+      sys_exec $commands
+      proc_exit 127
+  elseif $pid > 0:
+      status: __proc_wait_status $pid
   else:
-      proc_wait 0
+      status: -1
   end
   return ["ok", $status]
 end

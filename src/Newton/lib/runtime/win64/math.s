@@ -15,10 +15,10 @@ int_to_string:
     test %rax, %rax
     jnz .Lits_nonzero
 
-    mov $2, %rdi
+    mov $10, %rdi
     call _malloc
 
-    movq $1, 0(%rax)
+    movq $513, 0(%rax)
     add $8, %rax
     movw $0x0030, 0(%rax)
     leave
@@ -65,11 +65,15 @@ int_to_string:
 
     pop %r9
     pop %rcx
-    movq $1, 0(%rax)
+    lea 1(%r9), %rdx
+    shl $8, %rdx
+    or $1, %rdx
+    mov %rdx, 0(%rax)
     add $8, %rax
     mov %rax, %rdi
     mov %rcx, %rsi
     mov %r9, %rcx
+    cld
     rep movsb
 
     movb $0, (%rdi)
@@ -147,6 +151,12 @@ float_to_string:
     dec %rcx
     jnz .FTS_frac_loop
     movb $0, (%rbx)
+    mov %rbx, %rcx
+    sub %r12, %rcx
+    inc %rcx
+    shl $8, %rcx
+    or $1, %rcx
+    mov %rcx, -8(%r12)
     mov %r12, %rax
     pop %r12
     pop %rbx
@@ -155,12 +165,12 @@ float_to_string:
 
 .global runtime_to_string
 runtime_to_string:
-    test $1, %rdi
+    test $1, %dil
     jnz int_to_string
-    mov -8(%rdi), %rax
-    cmp $1, %rax
+    movzbl -8(%rdi), %eax
+    cmp $1, %eax
     je .ret_self
-    cmp $4, %rax
+    cmp $4, %eax
     je float_to_string
 
 .ret_self:
@@ -190,20 +200,25 @@ get_double_value:
 
 .global runtime_add
 runtime_add:
+    mov %rdi, %rax
+    and %rsi, %rax
+    test $1, %al
+    jz .Ladd_slow
+    lea -1(%rdi, %rsi), %rax
+    ret
+
+.Ladd_slow:
     push %rbp
     mov %rsp, %rbp
     sub $16, %rsp
-    mov %rdi, %rax
-    and %rsi, %rax
-    and $1, %rax
-    cmp $1, %rax
-    je .Ladd_ints
-    test $1, %rdi
+    test $1, %dil
     jnz .Lcheck_float_add
-    mov -8(%rdi), %rax
-    cmp $1, %rax
+    movzbl -8(%rdi), %eax
+    cmp $1, %eax
     je .Ldispatch_string_concat
-    cmp $3, %rax
+    cmp $5, %eax
+    je .Ldispatch_string_concat
+    cmp $3, %eax
     je .Ldispatch_array_concat
 
 .Lcheck_float_add:
@@ -219,13 +234,6 @@ runtime_add:
     leave
     ret
 
-.Ladd_ints:
-    mov %rdi, %rax
-    add %rsi, %rax
-    dec %rax
-    leave
-    ret
-
 .Ldispatch_string_concat:
     call string_concat
     leave
@@ -238,14 +246,19 @@ runtime_add:
 
 .global runtime_sub
 runtime_sub:
+    mov %rdi, %rax
+    and %rsi, %rax
+    test $1, %al
+    jz .Lsub_slow
+    mov %rdi, %rax
+    sub %rsi, %rax
+    inc %rax
+    ret
+
+.Lsub_slow:
     push %rbp
     mov %rsp, %rbp
     sub $16, %rsp
-    mov %rdi, %rax
-    and %rsi, %rax
-    and $1, %rax
-    cmp $1, %rax
-    je .Lsub_ints
     mov %rsi, -8(%rbp)
     call get_double_value
 
@@ -260,23 +273,24 @@ runtime_sub:
     leave
     ret
 
-.Lsub_ints:
-    mov %rdi, %rax
-    sub %rsi, %rax
-    inc %rax
-    leave
-    ret
-
 .global runtime_mul
 runtime_mul:
+    mov %rdi, %rax
+    and %rsi, %rax
+    test $1, %al
+    jz .Lmul_slow
+    mov %rdi, %rax
+    sar $1, %rax
+    mov %rsi, %rcx
+    sar $1, %rcx
+    imul %rcx, %rax
+    lea 1(%rax, %rax), %rax
+    ret
+
+.Lmul_slow:
     push %rbp
     mov %rsp, %rbp
     sub $16, %rsp
-    mov %rdi, %rax
-    and %rsi, %rax
-    and $1, %rax
-    cmp $1, %rax
-    je .Lmul_ints
     mov %rsi, -8(%rbp)
     call get_double_value
     movsd %xmm0, -16(%rbp)
@@ -286,16 +300,6 @@ runtime_mul:
     movsd -16(%rbp), %xmm0
     mulsd %xmm1, %xmm0
     call newton_box_float
-    leave
-    ret
-
-.Lmul_ints:
-    sar $1, %rdi
-    sar $1, %rsi
-    mov %rdi, %rax
-    imul %rsi, %rax
-    shl $1, %rax
-    or $1, %rax
     leave
     ret
 
@@ -320,98 +324,93 @@ runtime_div:
 string_compare_fast:
     push %rbp; mov %rsp, %rbp
     push %rbx; push %r12; push %r13
+    sub $8, %rsp
     mov %rdi, %rbx; mov %rsi, %r12
     mov %rbx, %rdi; call string_len; mov %rax, %r13
     mov %r12, %rdi; call string_len
     cmp %rax, %r13; jne .Lsc_false
-    mov %rbx, %rdi; mov -8(%rdi), %rcx
-    cmp $5, %rcx; jne .Lsc_ptr1
+    mov %rbx, %rdi; movzbl -8(%rdi), %ecx
+    cmp $5, %ecx; jne .Lsc_ptr1
     mov 0(%rdi), %rdi
 
 .Lsc_ptr1:
-    mov %r12, %rsi; mov -8(%rsi), %rcx
-    cmp $5, %rcx; jne .Lsc_ptr2
+    mov %r12, %rsi; movzbl -8(%rsi), %ecx
+    cmp $5, %ecx; jne .Lsc_ptr2
     mov 0(%rsi), %rsi
 
 .Lsc_ptr2:
     mov %r13, %rcx
     test %rcx, %rcx; jz .Lsc_true
     cld
+    shr $3, %rcx
+    test %rcx, %rcx
+    jz .Lsc_tail
+    repe cmpsq
+    jne .Lsc_false
+.Lsc_tail:
+    mov %r13, %rcx
+    and $7, %rcx
+    test %rcx, %rcx
+    jz .Lsc_true
     repe cmpsb
     jne .Lsc_false
 
 .Lsc_true: mov $1, %rax; jmp .Lsc_done
-.Lsc_false: mov $0, %rax
-.Lsc_done: pop %r13; pop %r12; pop %rbx; leave; ret
+.Lsc_false: xor %eax, %eax
+.Lsc_done: add $8, %rsp; pop %r13; pop %r12; pop %rbx; leave; ret
 
 .global runtime_eq
 runtime_eq:
-    push %rbp; mov %rsp, %rbp
-    cmp %rdi, %rsi; je .Lreq_true
-    mov %rdi, %rax; and $1, %rax; jnz .Lreq_false
-    mov %rsi, %rax; and $1, %rax; jnz .Lreq_false
-    test %rdi, %rdi; jz .Lreq_false
-    test %rsi, %rsi; jz .Lreq_false
-    mov -8(%rdi), %r8
-    cmp $1, %r8; je .Lreq_str
-    cmp $5, %r8; je .Lreq_str
-    jmp .Lreq_false
+    cmp %rdi, %rsi; je .Lreq_fast_true
+    mov %rdi, %rax
+    or %rsi, %rax
+    test $1, %al; jnz .Lreq_fast_false
+    test %rdi, %rdi; jz .Lreq_fast_false
+    test %rsi, %rsi; jz .Lreq_fast_false
+    movzbl -8(%rdi), %r8d
+    cmp $1, %r8d; je .Lreq_str
+    cmp $5, %r8d; je .Lreq_str
+    mov $1, %rax
+    ret
 
 .Lreq_str:
-    mov -8(%rsi), %r9
-    cmp $1, %r9; je .Lreq_do_str
-    cmp $5, %r9; je .Lreq_do_str
-    jmp .Lreq_false
+    movzbl -8(%rsi), %r9d
+    cmp $1, %r9d; je .Lreq_do_str
+    cmp $5, %r9d; je .Lreq_do_str
+    mov $1, %rax
+    ret
 
 .Lreq_do_str:
+    push %rbp; mov %rsp, %rbp
     call string_compare_fast
-    cmp $1, %rax; je .Lreq_true
-    jmp .Lreq_false
-
-.Lreq_true: mov $3, %rax; leave; ret
-.Lreq_false: mov $1, %rax; leave; ret
-
-# --- SAFE NULL HANDLER ---
-.Leq_check_null:
-    test %rsi, %rsi
-    jz .Leq_true
-    jmp .Leq_false
-
-.Leq_ints:
-    cmp %rdi, %rsi
-    je .Leq_true
-    jmp .Leq_false
-
-.Leq_strings:
-    call newton_strcmp
-    test %rax, %rax
-    jz .Leq_true
-    jmp .Leq_false
-
-.Leq_true:
-    mov $3, %rax
+    lea 1(%rax, %rax), %rax
     leave; ret
 
-.Leq_false:
-    mov $1, %rax
-    leave; ret
+.Lreq_fast_true: mov $3, %rax; ret
+.Lreq_fast_false: mov $1, %rax; ret
 
 .global runtime_neq
 runtime_neq:
-	call runtime_eq
-	xor $2, %rax
-	ret
+    call runtime_eq
+    xor $2, %rax
+    ret
 
 .global runtime_gt
 runtime_gt:
+    mov %rdi, %rax
+    and %rsi, %rax
+    test $1, %al
+    jz .Lgt_slow
+    xor %eax, %eax
+    cmp %rsi, %rdi
+    setg %al
+    lea 1(%rax, %rax), %rax
+    ret
+
+.Lgt_slow:
     push %rbp
     mov %rsp, %rbp
     sub $16, %rsp
-    mov %rdi, %rax
-    and %rsi, %rax
-    and $1, %rax
-    cmp $1, %rax
-    je .Lgt_ints
     mov %rsi, -8(%rbp)
     call get_double_value
     movsd %xmm0, -16(%rbp)
@@ -423,21 +422,22 @@ runtime_gt:
     ja .Ltrue
     jmp .Lfalse
 
-.Lgt_ints:
-    cmp %rsi, %rdi
-    jg .Ltrue
-    jmp .Lfalse
-
 .global runtime_lt
 runtime_lt:
+    mov %rdi, %rax
+    and %rsi, %rax
+    test $1, %al
+    jz .Llt_slow
+    xor %eax, %eax
+    cmp %rsi, %rdi
+    setl %al
+    lea 1(%rax, %rax), %rax
+    ret
+
+.Llt_slow:
     push %rbp
     mov %rsp, %rbp
     sub $16, %rsp
-    mov %rdi, %rax
-    and %rsi, %rax
-    and $1, %rax
-    cmp $1, %rax
-    je .Llt_ints
     mov %rsi, -8(%rbp)
     call get_double_value
     movsd %xmm0, -16(%rbp)
@@ -449,21 +449,22 @@ runtime_lt:
     jb .Ltrue
     jmp .Lfalse
 
-.Llt_ints:
-    cmp %rsi, %rdi
-    jl .Ltrue
-    jmp .Lfalse
-
 .global runtime_ge
 runtime_ge:
+    mov %rdi, %rax
+    and %rsi, %rax
+    test $1, %al
+    jz .Lge_slow
+    xor %eax, %eax
+    cmp %rsi, %rdi
+    setge %al
+    lea 1(%rax, %rax), %rax
+    ret
+
+.Lge_slow:
     push %rbp
     mov %rsp, %rbp
     sub $16, %rsp
-    mov %rdi, %rax
-    and %rsi, %rax
-    and $1, %rax
-    cmp $1, %rax
-    je .Lge_ints
     mov %rsi, -8(%rbp)
     call get_double_value
     movsd %xmm0, -16(%rbp)
@@ -475,21 +476,22 @@ runtime_ge:
     jae .Ltrue
     jmp .Lfalse
 
-.Lge_ints:
-    cmp %rsi, %rdi
-    jge .Ltrue
-    jmp .Lfalse
-
 .global runtime_le
 runtime_le:
+    mov %rdi, %rax
+    and %rsi, %rax
+    test $1, %al
+    jz .Lle_slow
+    xor %eax, %eax
+    cmp %rsi, %rdi
+    setle %al
+    lea 1(%rax, %rax), %rax
+    ret
+
+.Lle_slow:
     push %rbp
     mov %rsp, %rbp
     sub $16, %rsp
-    mov %rdi, %rax
-    and %rsi, %rax
-    and $1, %rax
-    cmp $1, %rax
-    je .Lle_ints
     mov %rsi, -8(%rbp)
     call get_double_value
     movsd %xmm0, -16(%rbp)
@@ -499,11 +501,6 @@ runtime_le:
     movsd -16(%rbp), %xmm0
     ucomisd %xmm1, %xmm0
     jbe .Ltrue
-    jmp .Lfalse
-
-.Lle_ints:
-    cmp %rsi, %rdi
-    jle .Ltrue
     jmp .Lfalse
 
 .Ltrue:
@@ -540,11 +537,11 @@ runtime_to_int:
     push %rbp
     mov %rsp, %rbp
     mov %rdi, %rax
-    test $1, %rax
+    test $1, %al
     jnz .ret_int
 
-    mov -8(%rdi), %rcx
-    cmp $1, %rcx
+    movzbl -8(%rdi), %ecx
+    cmp $1, %ecx
     je .parse_string
     call get_double_value
 
@@ -651,52 +648,61 @@ runtime_random:
 
 .global runtime_mod
 runtime_mod:
-    push %rbp; mov %rsp, %rbp
     sar $1, %rdi
     sar $1, %rsi
     mov %rdi, %rax
     cqo
     idiv %rsi
-    mov %rdx, %rax
-    shl $1, %rax
-    or $1, %rax
-    leave; ret
+    lea 1(%rdx, %rdx), %rax
+    ret
 
 .global runtime_shr
 runtime_shr:
-    push %rbp; mov %rsp, %rbp
     sar $1, %rdi
     sar $1, %rsi
     mov %rsi, %rcx
     mov %rdi, %rax
     sar %cl, %rax
-    shl $1, %rax
-    or $1, %rax
-    leave; ret
+    lea 1(%rax, %rax), %rax
+    ret
 
 .global runtime_shl
 runtime_shl:
-    push %rbp; mov %rsp, %rbp
     sar $1, %rdi
     sar $1, %rsi
     mov %rsi, %rcx
     mov %rdi, %rax
     shl %cl, %rax
-    shl $1, %rax
-    or $1, %rax
-    leave; ret
+    lea 1(%rax, %rax), %rax
+    ret
 
 .global newton_to_int
 newton_to_int:
-    push %rbp; mov %rsp, %rbp
     test %rdi, %rdi; jz .Lnti_zero
+    test $1, %dil; jnz .Lnti_already_int
     mov -8(%rdi), %rcx
-    cmp $1, %rcx; je .Lnti_type1
-    cmp $5, %rcx; je .Lnti_type5
+    cmpb $1, %cl; je .Lnti_type1
+    cmpb $5, %cl; je .Lnti_type5
+    cmpb $4, %cl; je .Lnti_type4
     jmp .Lnti_zero
+
+.Lnti_already_int:
+    mov %rdi, %rax
+    ret
+
+.Lnti_type4:
+    movsd 0(%rdi), %xmm0
+    cvttsd2siq %xmm0, %rax
+    jmp .Lnti_ret
 
 .Lnti_type1:
     mov %rdi, %rsi
+    shr $8, %rcx
+    test %rcx, %rcx
+    jz .Lnti_t1_scan
+    lea -1(%rcx), %r8
+    jmp .Lnti_parse
+.Lnti_t1_scan:
     xor %r8, %r8
 .Lnti_t1_len:
     cmpb $0, (%rsi, %r8); je .Lnti_parse
@@ -732,60 +738,58 @@ newton_to_int:
     neg %rax
 
 .Lnti_ret:
-    shl $1, %rax
-    or $1, %rax
-    leave; ret
+    lea 1(%rax, %rax), %rax
+    ret
 
 .Lnti_zero:
     mov $1, %rax
-    leave; ret
+    ret
 
 .global newton_sizeof
 newton_sizeof:
-    push %rbp; mov %rsp, %rbp
     test %rdi, %rdi; jz .Lns_zero
-    test $1, %rdi; jnz .Lns_zero
+    test $1, %dil; jnz .Lns_zero
     mov -8(%rdi), %rcx
-    cmp $1, %rcx; je .Lns_type1
-    cmp $2, %rcx; je .Lns_type3
-    cmp $3, %rcx; je .Lns_type3
-    cmp $5, %rcx; je .Lns_type5
+    cmpb $1, %cl; je .Lns_type1
+    cmpb $3, %cl; je .Lns_type3_arr
+    cmpb $2, %cl; je map_len
+    cmpb $5, %cl; je .Lns_type5
     jmp .Lns_zero
 
+.Lns_type3_arr:
+    mov 0(%rdi), %rax
+    lea 1(%rax, %rax), %rax
+    ret
+
 .Lns_type1:
-    mov %rdi, %rsi
+    shr $8, %rcx
+    test %rcx, %rcx
+    jz .Lns_t1_scan
+    lea -1(%rcx), %rax
+    lea 1(%rax, %rax), %rax
+    ret
+.Lns_t1_scan:
     xor %rax, %rax
-
 .Lns_t1_loop:
-    cmpb $0, (%rsi, %rax); je .Lns_ret
+    cmpb $0, (%rdi, %rax); je .Lns_ret
     inc %rax; jmp .Lns_t1_loop
-
-.Lns_type3:
-    call collection_len
-    leave; ret
 
 .Lns_type5:
     mov 8(%rdi), %rax
-    jmp .Lns_ret
 
 .Lns_ret:
-    shl $1, %rax; or $1, %rax
-    leave; ret
+    lea 1(%rax, %rax), %rax
+    ret
 
 .Lns_zero:
     mov $1, %rax
-    leave; ret
+    ret
 
 .global newton_inc
 newton_inc:
-    push %rbp; mov %rsp, %rbp
     test %rdi, %rdi; jnz .Lni_do
-    mov $1, %rdi
-
+    mov $3, %rax
+    ret
 .Lni_do:
-    sar $1, %rdi
-    inc %rdi
-    shl $1, %rdi
-    or $1, %rdi
-    mov %rdi, %rax
-    leave; ret
+    lea 2(%rdi), %rax
+    ret

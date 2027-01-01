@@ -1,27 +1,27 @@
 .section .rodata
 
     .align 8
-    .quad 1
+    .quad 1025                      # ((3 + 1) << 8) | 1
 .Lstr_int:    .asciz "int"
 
     .align 8
-    .quad 1
+    .quad 1793                      # ((6 + 1) << 8) | 1
 .Lstr_string: .asciz "string"
 
     .align 8
-    .quad 1
+    .quad 1025                      # ((3 + 1) << 8) | 1
 .Lstr_map:    .asciz "map"
 
     .align 8
-    .quad 1
+    .quad 1281                      # ((4 + 1) << 8) | 1
 .Lstr_list:   .asciz "list"
 
     .align 8
-    .quad 1
+    .quad 1537                      # ((5 + 1) << 8) | 1
 .Lstr_float:  .asciz "float"
 
     .align 8
-    .quad 1
+    .quad 2049                      # ((7 + 1) << 8) | 1
 .Lstr_unknown:.asciz "unknown"
 
 .section .text
@@ -33,15 +33,19 @@
 .global string_len
 string_len:
     test %rdi, %rdi; jz .null_len
-    mov %rdi, %rax
-    and $1, %rax
-    jnz .null_len
+    test $1, %rdi; jnz .null_len
 
     mov -8(%rdi), %rcx
-    cmp $5, %rcx
+    cmpb $5, %cl
     je .Llen_view
-    xor %rax, %rax
+    shr $8, %rcx
+    test %rcx, %rcx
+    jz .Llen_scan
+    lea -1(%rcx), %rax
+    ret
 
+.Llen_scan:
+    xor %rax, %rax
 .len_loop: cmpb $0, (%rdi, %rax); je .len_done; inc %rax; jmp .len_loop
 .Llen_view: mov 8(%rdi), %rax; ret
 .len_done: ret
@@ -79,11 +83,14 @@ string_substring:
     add $9, %rdi
     call _malloc
 
-    movq $1, 0(%rax)
+    lea 1(%r13), %rcx
+    shl $8, %rcx
+    or $1, %rcx
+    mov %rcx, 0(%rax)
     add $8, %rax
     mov %rax, %r15
-    mov -8(%rbx), %rcx
-    cmp $5, %rcx
+    movzbl -8(%rbx), %ecx
+    cmp $5, %ecx
     jne .Lsub_copy
 
     mov 0(%rbx), %rbx
@@ -108,7 +115,7 @@ string_substring:
     mov $9, %rdi
     call _malloc
 
-    movq $1, 0(%rax)
+    movq $257, 0(%rax)                  # ((0 + 1) << 8) | 1
     add $8, %rax
     movb $0, (%rax)
     add $8, %rsp
@@ -133,18 +140,20 @@ string_concat:
     lea 9(%r13, %r14), %rdi
     call _malloc
 
-    movq $1, 0(%rax)
+    lea 1(%r13, %r14), %rcx
+    shl $8, %rcx
+    or $1, %rcx
+    mov %rcx, 0(%rax)
     add $8, %rax
     mov %rax, %r15
     test %rbx, %rbx
     jz .Lsc_str1_ok
 
-    mov %rbx, %rax
-    and $1, %rax
+    test $1, %rbx
     jnz .Lsc_str1_ok
 
-    mov -8(%rbx), %rcx
-    cmp $5, %rcx
+    movzbl -8(%rbx), %ecx
+    cmp $5, %ecx
     jne .Lsc_str1_ok
 
     mov 0(%rbx), %rbx
@@ -153,12 +162,11 @@ string_concat:
     test %r12, %r12
     jz .Lsc_str2_ok
 
-    mov %r12, %rax
-    and $1, %rax
+    test $1, %r12
     jnz .Lsc_str2_ok
 
-    mov -8(%r12), %rcx
-    cmp $5, %rcx
+    movzbl -8(%r12), %ecx
+    cmp $5, %ecx
     jne .Lsc_str2_ok
 
     mov 0(%r12), %r12
@@ -167,6 +175,7 @@ string_concat:
     mov %r15, %rdi
     mov %rbx, %rsi
     mov %r13, %rcx
+    cld
     rep movsb
 
     mov %r15, %rdi
@@ -189,21 +198,18 @@ string_ord:
     test %rdi, %rdi
     jz .Lord_zero
 
-    mov %rdi, %rax
-    and $1, %rax
+    test $1, %rdi
     jnz .Lord_zero
 
-    mov -8(%rdi), %rcx
-    cmp $5, %rcx
+    movzbl -8(%rdi), %ecx
+    cmp $5, %ecx
     jne .Lord_read
 
     mov 0(%rdi), %rdi
 
 .Lord_read:
-    xor %rax, %rax
-    movb (%rdi), %al
-    shl $1, %rax
-    or $1, %rax
+    movzbl (%rdi), %eax
+    lea 1(%rax, %rax), %rax
     ret
 
 .Lord_zero:
@@ -213,34 +219,37 @@ string_ord:
 .global string_char
 string_char:
     push %rbp; mov %rsp, %rbp; push %rbx
+    sub $8, %rsp
     mov %rdi, %rbx
     sar $1, %rbx
     mov $10, %rdi
     call _malloc
-    movq $1, 0(%rax)
+    movq $513, 0(%rax)                  # ((1 + 1) << 8) | 1
     add $8, %rax
     movb %bl, 0(%rax)
     movb $0, 1(%rax)
+    add $8, %rsp
     pop %rbx; leave; ret
 
 .global collection_len
 collection_len:
     test %rdi, %rdi; jz .Lclz
-    mov %rdi, %rcx; and $1, %rcx; jnz .Lclz
-    mov -8(%rdi), %rax
-    cmp $1, %rax; je .Ldsl
-    cmp $2, %rax; je map_len
-    cmp $3, %rax; je array_len
+    test $1, %rdi; jnz .Lclz
+    movzbl -8(%rdi), %eax
+    cmp $1, %eax; je .Ldsl
+    cmp $2, %eax; je map_len
+    cmp $3, %eax; je array_len
+    cmp $5, %eax; je .Ldsl
 
 .Lclz: mov $1, %rax; ret
-.Ldsl: call string_len; shl $1, %rax; or $1, %rax; ret
+.Ldsl: call string_len; lea 1(%rax, %rax), %rax; ret
 
 .global collection_delete
 collection_delete:
     test %rdi, %rdi; jz .Lcol_del_fail
-    mov -8(%rdi), %rax
-    cmp $2, %rax; je map_delete
-    cmp $3, %rax; je array_delete
+    movzbl -8(%rdi), %eax
+    cmp $2, %eax; je map_delete
+    cmp $3, %eax; je array_delete
 
 .Lcol_del_fail:
     mov $1, %rax
@@ -253,47 +262,70 @@ collection_get:
     mov $1, %rsi
 
 .Lcg_do:
-    mov %rdi, %rcx; and $1, %rcx; jnz .Lcg_zero
-    mov -8(%rdi), %rax
-    cmp $1, %rax; je .Lcg_str
-    cmp $2, %rax; je map_get
-    cmp $3, %rax; je array_get
+    test $1, %rdi; jnz .Lcg_zero
+    mov -8(%rdi), %rcx
+    movzbl %cl, %eax
+    cmp $1, %eax; je .Lcg_str
+    cmp $2, %eax; je map_get
+    cmp $3, %eax; je array_get
+    cmp $5, %eax; je .Lcg_view
 
 .Lcg_zero:
     mov $1, %rax; ret
 
 .Lcg_str:
-    mov %rsi, %rax
-    and $1, %rax
+    test $1, %sil
     jz .Lcg_zero
     sar $1, %rsi
-    cmp $0, %rsi
-    jl .Lcg_zero
-    push %rdi
-    push %rsi
-    call string_len
-    pop %rsi
-    pop %rdi
-    cmp %rax, %rsi
+    js .Lcg_zero
+    shr $8, %rcx
+    test %rcx, %rcx
+    jz .Lcg_str_scan
+    dec %rcx
+    cmp %rcx, %rsi
     jge .Lcg_zero
-    xor %rax, %rax
-    movb (%rdi, %rsi, 1), %al
-    shl $1, %rax
-    or $1, %rax
+    movzbl (%rdi, %rsi, 1), %eax
+    lea 1(%rax, %rax), %rax
+    ret
+
+.Lcg_str_scan:
+    xor %rcx, %rcx
+.Lcg_scan_loop:
+    cmpb $0, (%rdi, %rcx)
+    je .Lcg_scan_done
+    inc %rcx
+    jmp .Lcg_scan_loop
+.Lcg_scan_done:
+    cmp %rcx, %rsi
+    jge .Lcg_zero
+    movzbl (%rdi, %rsi, 1), %eax
+    lea 1(%rax, %rax), %rax
+    ret
+
+.Lcg_view:
+    test $1, %sil
+    jz .Lcg_zero
+    sar $1, %rsi
+    js .Lcg_zero
+    cmp 8(%rdi), %rsi
+    jge .Lcg_zero
+    mov 0(%rdi), %rcx
+    movzbl (%rcx, %rsi, 1), %eax
+    lea 1(%rax, %rax), %rax
     ret
 
 .global collection_set
 collection_set:
-    test %rdi, %rdi; jz .csetr; mov -8(%rdi), %rax
-    cmp $2, %rax; je map_set; cmp $3, %rax; je array_set
+    test %rdi, %rdi; jz .csetr; movzbl -8(%rdi), %eax
+    cmp $2, %eax; je map_set; cmp $3, %eax; je array_set
 
 .csetr: ret
 
 .global collection_get_key
 collection_get_key:
     test %rdi, %rdi; jz .Lcgk_null
-    mov -8(%rdi), %rax
-    cmp $2, %rax
+    movzbl -8(%rdi), %eax
+    cmp $2, %eax
     je .Lcgk_map
 
     mov %rsi, %rax
@@ -554,34 +586,200 @@ array_concat:
     pop %r14; pop %r13; pop %r12; pop %rbx
     leave; ret
 
+# ----------------------------------------
+# HASH-INDEXED MAPS (newton.h ABI-compatible)
+# Descriptor (Tag 2, alloc 40B -> chunk 64B):
+#   0: head_ptr (linked list of nodes, newton.h ABI)
+#   8: count (uint64)
+#  16: bucket_count (power of 2, or 0 for small maps)
+#  24: buckets_ptr (Tag 7 buffer of bucket heads)
+# Node (Tag 6, alloc 48B -> chunk 64B):
+#   0: key, 8: val, 16: next_in_order, 24: hash, 32: next_in_bucket
+# ----------------------------------------
+
+# FNV-1a 64-bit key hash: input %rdi = key, output %rax = hash
+# Preserves %rdi, %rsi, %rdx, %rbx, %r12-%r15
+.Lhash_key:
+    test $1, %dil
+    jnz .Lhk_int
+    test %rdi, %rdi
+    jz .Lhk_int
+    mov -8(%rdi), %rcx
+    mov %rdi, %r8
+    cmpb $5, %cl
+    jne .Lhk_str
+    mov 8(%rdi), %rcx
+    mov 0(%rdi), %r8
+    jmp .Lhk_fnv_len
+.Lhk_str:
+    shr $8, %rcx
+    test %rcx, %rcx
+    jz .Lhk_fnv_null
+    dec %rcx
+.Lhk_fnv_len:
+    movabs $0xcbf29ce484222325, %rax
+    movabs $0x100000001b3, %r9
+    test %rcx, %rcx
+    jz .Lhk_done
+.Lhk_len_loop:
+    movzbl (%r8), %r10d
+    xor %r10, %rax
+    imul %r9, %rax
+    inc %r8
+    dec %rcx
+    jnz .Lhk_len_loop
+    ret
+.Lhk_fnv_null:
+    movabs $0xcbf29ce484222325, %rax
+    movabs $0x100000001b3, %r9
+.Lhk_null_loop:
+    movzbl (%r8), %r10d
+    test %r10d, %r10d
+    jz .Lhk_done
+    xor %r10, %rax
+    imul %r9, %rax
+    inc %r8
+    jmp .Lhk_null_loop
+.Lhk_int:
+    mov %rdi, %rax
+    mov %rax, %rcx
+    shr $16, %rcx
+    xor %rcx, %rax
+    movabs $0x100000001b3, %r9
+    imul %r9, %rax
+.Lhk_done:
+    ret
+
+# _map_rehash(%rdi = map, %rsi = new_bucket_count)
+_map_rehash:
+    push %rbp; mov %rsp, %rbp
+    push %rbx; push %r12
+    mov %rdi, %rbx                      # map
+    mov %rsi, %r12                      # new_bucket_count
+
+    mov %r12, %rdi
+    shl $3, %rdi
+    add $8, %rdi                        # +8 for TAG_ARRAY_DATA (7)
+    call _malloc
+    movq $7, 0(%rax)
+    lea 8(%rax), %r8                    # r8 = new buckets_ptr
+
+    # Zero all buckets
+    mov %r8, %rdi
+    mov %r12, %rcx
+    xor %rax, %rax
+    cld
+    rep stosq
+
+    mov %r12, 16(%rbx)                  # bucket_count
+    mov %r8, 24(%rbx)                   # buckets_ptr
+    lea -1(%r12), %r9                   # mask = bucket_count - 1
+
+    mov 0(%rbx), %rcx                   # walk head_ptr
+.Lmr_loop:
+    test %rcx, %rcx
+    jz .Lmr_done
+    mov 24(%rcx), %rax                  # cached hash
+    and %r9, %rax                       # bucket idx
+    mov (%r8, %rax, 8), %rdx            # old bucket head
+    mov %rdx, 32(%rcx)                  # node->next_in_bucket = old
+    mov %rcx, (%r8, %rax, 8)            # buckets[idx] = node
+    mov 16(%rcx), %rcx                  # node = node->next_in_order
+    jmp .Lmr_loop
+.Lmr_done:
+    pop %r12; pop %rbx
+    leave; ret
+
 .global new_map
 new_map:
     push %rbp; mov %rsp, %rbp
-    mov $16, %rdi
+    mov $40, %rdi
     call _malloc
-
     movq $2, 0(%rax)
     add $8, %rax
-    movq $0, 0(%rax)
+    movq $0, 0(%rax)                    # head_ptr
+    movq $0, 8(%rax)                    # count
+    movq $0, 16(%rax)                   # bucket_count
+    movq $0, 24(%rax)                   # buckets_ptr
     leave; ret
 
 .global map_len
-map_len: mov (%rdi), %rcx; xor %rax, %rax; .Lml: test %rcx, %rcx; jz .mld; inc %rax; mov 16(%rcx), %rcx; jmp .Lml; .mld: shl $1, %rax; or $1, %rax; ret
+map_len:
+    mov -16(%rdi), %rax
+    btr $63, %rax
+    cmp $48, %rax
+    jb .Lml_legacy
+    mov 8(%rdi), %rax
+    lea 1(%rax, %rax), %rax
+    ret
+.Lml_legacy:
+    mov (%rdi), %rcx; xor %rax, %rax
+.Lml: test %rcx, %rcx; jz .mld; inc %rax; mov 16(%rcx), %rcx; jmp .Lml
+.mld: lea 1(%rax, %rax), %rax; ret
 
 .global map_get
 map_get:
-    mov (%rdi), %rcx
-    mov %rsi, %rax
-    and $1, %rax
+    test $1, %sil
     jnz .Lmap_get_index
 
+    # Check if modern hash-enabled map with allocated buckets
+    mov -16(%rdi), %rax
+    btr $63, %rax
+    cmp $48, %rax
+    jb .Lmap_get_linear
+    mov 24(%rdi), %r8
+    test %r8, %r8
+    jz .Lmap_get_linear
+
+    # O(1) hash lookup
+    push %rbp; mov %rsp, %rbp
+    push %rbx; push %r12; push %r13; push %r14
+    mov %rdi, %rbx                      # map
+    mov %rsi, %r13                      # key
+    mov %rsi, %rdi
+    call .Lhash_key
+    mov %rax, %r14                      # hash
+    mov 16(%rbx), %rcx                  # bucket_count
+    dec %rcx                            # mask
+    and %rax, %rcx                      # bucket idx
+    mov 24(%rbx), %rax                  # buckets_ptr
+    mov (%rax, %rcx, 8), %r12           # node = buckets[idx]
+
+.Lmg_hash_loop:
+    test %r12, %r12
+    jz .Lmg_hash_null
+    cmp %r13, 0(%r12)                   # 1-cycle pointer-equality fast check
+    je .Lmg_hash_found
+    cmp %r14, 24(%r12)                  # 1-cycle hash rejection
+    jne .Lmg_hash_next
+    mov 0(%r12), %rdi
+    mov %r13, %rsi
+    call runtime_eq
+    cmp $3, %rax
+    je .Lmg_hash_found
+.Lmg_hash_next:
+    mov 32(%r12), %r12
+    jmp .Lmg_hash_loop
+
+.Lmg_hash_found:
+    mov 8(%r12), %rax
+    pop %r14; pop %r13; pop %r12; pop %rbx
+    leave; ret
+
+.Lmg_hash_null:
+    mov $1, %rax
+    pop %r14; pop %r13; pop %r12; pop %rbx
+    leave; ret
+
+.Lmap_get_linear:
+    mov (%rdi), %rcx
 .Lmap_g:
     test %rcx, %rcx; jz .Lmap_null
+    cmp %rsi, 0(%rcx); je .Lmap_g_fnd   # 1-cycle pointer-equality fast check
     mov 0(%rcx), %r8
     push %rdi; push %rsi; push %rcx
     mov %r8, %rdi
     call runtime_eq
-
     pop %rcx; pop %rsi; pop %rdi
     cmp $3, %rax; je .Lmap_g_fnd
     mov 16(%rcx), %rcx; jmp .Lmap_g
@@ -590,8 +788,8 @@ map_get:
     mov 8(%rcx), %rax; ret
 
 .Lmap_get_index:
+    mov (%rdi), %rcx
     mov %rsi, %r9; sar $1, %r9
-
 .Lmap_idx_loop:
     test %rcx, %rcx; jz .Lmap_null
     test %r9, %r9; jz .Lmap_g_fnd
@@ -603,83 +801,201 @@ map_get:
 .global map_set
 map_set:
     push %rbp; mov %rsp, %rbp
-    test $1, %rsi
-    jnz .Lmap_barrier_skip1
+    push %rbx; push %r12; push %r13; push %r14
+    mov %rdi, %rbx                      # map
+    mov %rsi, %r12                      # key
+    mov %rdx, %r13                      # val
 
-    push %rdi; push %rsi; push %rdx; push %rcx
-    mov %rsi, %rdi
-    call make_grey
+    # Check legacy 16-byte map (chunk_size < 48)
+    mov -16(%rbx), %rax
+    btr $63, %rax
+    cmp $48, %rax
+    jb .Lms_legacy
 
-    pop %rcx; pop %rdx; pop %rsi; pop %rdi
+    # Compute key hash
+    mov %r12, %rdi
+    call .Lhash_key
+    mov %rax, %r14                      # hash
 
-.Lmap_barrier_skip1:
-    test $1, %rdx
-    jnz .Lmap_barrier_skip2
+    mov 24(%rbx), %rax                  # buckets_ptr
+    test %rax, %rax
+    jz .Lms_small_search
 
-    push %rdi; push %rsi; push %rdx; push %rcx
-    mov %rdx, %rdi
-    call make_grey
-
-    pop %rcx; pop %rdx; pop %rsi; pop %rdi
-
-.Lmap_barrier_skip2:
-    mov (%rdi), %rcx
-
-.Lmap_upd:
-    test %rcx, %rcx; jz .Lmap_new
-    mov 0(%rcx), %r8
-    push %rdi; push %rsi; push %rdx; push %rcx
-    mov %r8, %rdi
+    # Search hash bucket chain
+    mov 16(%rbx), %rcx
+    dec %rcx
+    and %r14, %rcx
+    mov (%rax, %rcx, 8), %rcx           # node = buckets[idx]
+.Lms_hash_loop:
+    test %rcx, %rcx
+    jz .Lms_new_node
+    cmp %r12, 0(%rcx)
+    je .Lms_found
+    cmp %r14, 24(%rcx)
+    jne .Lms_hash_next
+    push %rcx
+    mov 0(%rcx), %rdi
+    mov %r12, %rsi
     call _keys_equal
+    pop %rcx
+    test %rax, %rax
+    jz .Lms_found
+.Lms_hash_next:
+    mov 32(%rcx), %rcx
+    jmp .Lms_hash_loop
 
-    pop %rcx; pop %rdx; pop %rsi; pop %rdi
-    cmp $0, %rax
-    je .Lmap_found
+.Lms_small_search:
+    mov 0(%rbx), %rcx                   # head_ptr
+.Lms_small_loop:
+    test %rcx, %rcx
+    jz .Lms_new_node
+    cmp %r12, 0(%rcx)
+    je .Lms_found
+    cmp %r14, 24(%rcx)
+    jne .Lms_small_next
+    push %rcx
+    mov 0(%rcx), %rdi
+    mov %r12, %rsi
+    call _keys_equal
+    pop %rcx
+    test %rax, %rax
+    jz .Lms_found
+.Lms_small_next:
+    mov 16(%rcx), %rcx
+    jmp .Lms_small_loop
 
-    mov 16(%rcx), %rcx; jmp .Lmap_upd
-
-.Lmap_found:
-    mov %rdx, 8(%rcx)
+.Lms_found:
+    mov %r13, 8(%rcx)
+    pop %r14; pop %r13; pop %r12; pop %rbx
     leave; ret
 
-.Lmap_new:
-    push %rdi; push %rsi; push %rdx; push %rcx
-    mov $32, %rdi
+.Lms_new_node:
+    mov $48, %rdi                       # 8(tag) + 40(key, val, next, hash, next_in_bucket)
     call _malloc
-
-    pop %rcx; pop %rdx; pop %rsi; pop %rdi
     movq $6, 0(%rax)
     add $8, %rax
-    mov %rsi, 0(%rax)
-    mov %rdx, 8(%rax)
-    mov (%rdi), %rcx
-    mov %rcx, 16(%rax)
-    mov %rax, (%rdi)
-    push %rax; push %rdi; push %rsi; push %rdx
-    mov %rax, %rdi
+    mov %r12, 0(%rax)                   # key
+    mov %r13, 8(%rax)                   # val
+    mov 0(%rbx), %rcx
+    mov %rcx, 16(%rax)                  # next_in_order = old head
+    mov %r14, 24(%rax)                  # cached hash
+    movq $0, 32(%rax)                   # next_in_bucket = 0
+    mov %rax, 0(%rbx)                   # head_ptr = node
 
-    call make_grey
-    pop %rdx; pop %rsi; pop %rdi; pop %rax
+    mov 8(%rbx), %rcx
+    inc %rcx
+    mov %rcx, 8(%rbx)                   # count++
+
+    mov 24(%rbx), %r8                   # buckets_ptr
+    test %r8, %r8
+    jz .Lms_check_promote
+
+    # Insert into hash bucket
+    mov 16(%rbx), %r9                   # bucket_count
+    lea -1(%r9), %r10
+    and %r14, %r10                      # bucket idx
+    mov (%r8, %r10, 8), %rdx
+    mov %rdx, 32(%rax)
+    mov %rax, (%r8, %r10, 8)
+
+    # Load factor check: rehash if count * 4 >= bucket_count * 3
+    lea (,%rcx,4), %r10                 # count * 4
+    lea (%r9, %r9, 2), %r11             # bucket_count * 3
+    cmp %r11, %r10
+    jl .Lms_done
+    mov %rbx, %rdi
+    lea (%r9, %r9), %rsi                # bucket_count * 2
+    call _map_rehash
+    jmp .Lms_done
+
+.Lms_check_promote:
+    cmp $6, %rcx
+    jl .Lms_done
+    mov %rbx, %rdi
+    mov $16, %rsi
+    call _map_rehash
+
+.Lms_done:
+    pop %r14; pop %r13; pop %r12; pop %rbx
+    leave; ret
+
+# Legacy 16-byte map fallback (before GravityVM NEWMAP upgrade)
+.Lms_legacy:
+    mov 0(%rbx), %rcx
+.Lms_leg_loop:
+    test %rcx, %rcx
+    jz .Lms_leg_new
+    cmp %r12, 0(%rcx)
+    je .Lms_found
+    push %rcx
+    mov 0(%rcx), %rdi
+    mov %r12, %rsi
+    call _keys_equal
+    pop %rcx
+    test %rax, %rax
+    jz .Lms_found
+    mov 16(%rcx), %rcx
+    jmp .Lms_leg_loop
+
+.Lms_leg_new:
+    mov $32, %rdi
+    call _malloc
+    movq $6, 0(%rax)
+    add $8, %rax
+    mov %r12, 0(%rax)
+    mov %r13, 8(%rax)
+    mov 0(%rbx), %rcx
+    mov %rcx, 16(%rax)
+    mov %rax, 0(%rbx)
+    pop %r14; pop %r13; pop %r12; pop %rbx
     leave; ret
 
 .global map_delete
 map_delete:
     push %rbp; mov %rsp, %rbp
     push %rbx; push %r12; push %r13; push %r14
-    mov %rdi, %r14
-    mov %rsi, %r13
-    mov %r14, %r12
-    mov (%r14), %rbx
+    mov %rdi, %r14                      # map
+    mov %rsi, %r13                      # key
+    mov %r14, %r12                      # prev_ptr = &map->head_ptr
+    mov (%r14), %rbx                    # curr = map->head_ptr
 
 .Ldel_loop:
     test %rbx, %rbx; jz .Ldel_not_found
+    cmp %r13, 0(%rbx); je .Ldel_found
     mov 0(%rbx), %rdi; mov %r13, %rsi; call runtime_eq
     cmp $3, %rax; je .Ldel_found
     lea 16(%rbx), %r12; mov 16(%rbx), %rbx; jmp .Ldel_loop
 
 .Ldel_found:
     mov 16(%rbx), %rax
-    mov %rax, (%r12)
+    mov %rax, (%r12)                    # unlink from next_in_order
+
+    # If modern map, decrement count and unlink from bucket chain
+    mov -16(%r14), %rax
+    btr $63, %rax
+    cmp $48, %rax
+    jb .Ldel_ret_true
+    decq 8(%r14)                        # count--
+    mov 24(%r14), %r8                   # buckets_ptr
+    test %r8, %r8
+    jz .Ldel_ret_true
+    mov 16(%r14), %rcx                  # bucket_count
+    dec %rcx
+    and 24(%rbx), %rcx                  # idx = node->hash & mask
+    lea (%r8, %rcx, 8), %rdx            # prev_b = &buckets[idx]
+.Ldel_b_loop:
+    mov (%rdx), %rax
+    test %rax, %rax
+    jz .Ldel_ret_true
+    cmp %rbx, %rax
+    je .Ldel_b_unlink
+    lea 32(%rax), %rdx
+    jmp .Ldel_b_loop
+.Ldel_b_unlink:
+    mov 32(%rbx), %rax
+    mov %rax, (%rdx)
+
+.Ldel_ret_true:
     mov $3, %rax
     jmp .Ldel_done
 
@@ -742,33 +1058,46 @@ newton_peek_qword:
 
 .global get_type_str
 get_type_str:
-    push %rbp; mov %rsp, %rbp
-    mov %rdi, %rax; and $1, %rax; cmp $1, %rax; je .Lti
-    test %rdi, %rdi; jz .Ltu
-    mov -8(%rdi), %rax
-    cmp $1, %rax; je .Lts
-    cmp $2, %rax; je .Ltm
-    cmp $3, %rax; je .Ltl
-    cmp $4, %rax; je .Ltf
+    test $1, %dil
+    jnz .Lti
+    test %rdi, %rdi
+    jz .Ltu
+    movzbl -8(%rdi), %eax
+    cmp $1, %eax; je .Lts
+    cmp $5, %eax; je .Lts
+    cmp $2, %eax; je .Ltm
+    cmp $3, %eax; je .Ltl
+    cmp $4, %eax; je .Ltf
 
-.Ltu: lea .Lstr_unknown(%rip), %rdi; jmp .Lta
-.Lti: lea .Lstr_int(%rip), %rdi; jmp .Lta
-.Lts: lea .Lstr_string(%rip), %rdi; jmp .Lta
-.Ltm: lea .Lstr_map(%rip), %rdi; jmp .Lta
-.Ltl: lea .Lstr_list(%rip), %rdi; jmp .Lta
-.Ltf: lea .Lstr_float(%rip), %rdi; jmp .Lta
-.Lta: call string_new; leave; ret
+.Ltu: lea .Lstr_unknown(%rip), %rax; ret
+.Lti: lea .Lstr_int(%rip), %rax; ret
+.Lts: lea .Lstr_string(%rip), %rax; ret
+.Ltm: lea .Lstr_map(%rip), %rax; ret
+.Ltl: lea .Lstr_list(%rip), %rax; ret
+.Ltf: lea .Lstr_float(%rip), %rax; ret
 
 .global string_new
 string_new:
-    push %rbp; mov %rsp, %rbp; push %rbx; push %r14
+    push %rbp; mov %rsp, %rbp; push %rbx; push %r12
     mov %rdi, %rbx; xor %rcx, %rcx
 
 .snl: cmpb $0, (%rbx, %rcx); je .sna; inc %rcx; jmp .snl
-.sna: mov %rcx, %rdi; add $9, %rdi; call _malloc
-    movq $1, 0(%rax); add $8, %rax; mov %rbx, %rsi; mov %rax, %rdi
-.snc: movb (%rsi), %cl; movb %cl, (%rdi); test %cl, %cl; jz .snd; inc %rsi; inc %rdi; jmp .snc
-.snd: pop %r14; pop %rbx; leave; ret
+.sna: mov %rcx, %r12
+    mov %rcx, %rdi; add $9, %rdi; call _malloc
+    lea 1(%r12), %rcx
+    shl $8, %rcx
+    or $1, %rcx
+    mov %rcx, 0(%rax)
+    add $8, %rax
+    mov %rax, %rdi
+    mov %rbx, %rsi
+    mov %r12, %rcx
+    cld
+    rep movsb
+    movb $0, (%rdi)
+    sub %r12, %rdi
+    mov %rdi, %rax
+    pop %r12; pop %rbx; leave; ret
 
 .global newton_strcmp
 newton_strcmp: xor %rax, %rax; .nsc: movb (%rdi), %al; movb (%rsi), %cl; cmp %al, %cl; jne .nsd; test %al, %al; jz .nsm; inc %rdi; inc %rsi; jmp .nsc; .nsd: mov $1, %rax; ret; .nsm: xor %rax, %rax; ret
@@ -778,12 +1107,10 @@ _keys_equal:
     cmp %rdi, %rsi
     je .Lke_true
 
-    mov %rdi, %rax
-    and $1, %rax
+    test $1, %dil
     jnz .Lke_false
 
-    mov %rsi, %rax
-    and $1, %rax
+    test $1, %sil
     jnz .Lke_false
     jmp newton_strcmp
 
@@ -804,7 +1131,11 @@ runtime_get_arg:
 
 .Largv_len: cmpb $0, (%rbx, %rcx); je .Largv_alloc; inc %rcx; jmp .Largv_len
 .Largv_alloc: mov %rcx, %r12; mov %rcx, %rdi; add $9, %rdi; call _malloc
-    movq $1, 0(%rax); add $8, %rax; mov %rax, %rdi; mov %rbx, %rsi; mov %r12, %rcx; rep movsb
+    lea 1(%r12), %rcx
+    shl $8, %rcx
+    or $1, %rcx
+    mov %rcx, 0(%rax)
+    add $8, %rax; mov %rax, %rdi; mov %rbx, %rsi; mov %r12, %rcx; cld; rep movsb
     movb $0, (%rdi); sub %r12, %rdi; mov %rdi, %rax
     add $8, %rsp
     pop %r13; pop %r12; pop %rbx; leave; ret

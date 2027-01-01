@@ -129,6 +129,10 @@ runtime_net_read:
     jl .Lread_err
 
     movb $0, (%r14, %rcx)
+    lea 1(%rcx), %rdx
+    shl $8, %rdx
+    or $1, %rdx
+    mov %rdx, -8(%r14)
     mov %r14, %rax
     jmp .Lread_done
 
@@ -149,8 +153,8 @@ runtime_net_write:
     sar $1, %rdi
     mov %rdi, %rcx
     mov %rsi, %rbx
-    mov -8(%rbx), %rax
-    cmp $5, %rax
+    movzbl -8(%rbx), %eax
+    cmp $5, %eax
     jne .Lw_ok
     mov 0(%rbx), %rbx
 

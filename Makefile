@@ -20,12 +20,14 @@ RUNTIME_SRCS_WINDOWS = src/Newton/lib/runtime/win64/io.s        \
 					   src/Newton/lib/runtime/win64/proc.s      \
 					   src/Newton/lib/runtime/win64/wrappers.s
 
-CORE_SRCS = src/Newton/core/ast.nim     \
-			src/Newton/core/codegen.nim \
-			src/Newton/core/errors.nim  \
-			src/Newton/core/lexer.nim   \
-			src/Newton/core/main.nim    \
-			src/Newton/core/parser.nim  \
+CORE_SRCS = src/Newton/core/ast.nim       \
+			src/Newton/core/cli.nim       \
+			src/Newton/core/codegen.nim   \
+			src/Newton/core/errors.nim    \
+			src/Newton/core/lexer.nim     \
+			src/Newton/core/main.nim      \
+			src/Newton/core/optimizer.nim \
+			src/Newton/core/parser.nim    \
 			src/Newton/core/lsp.nim
 
 STD_SRC = src/Newton/lib/std/file.nt       \
@@ -52,6 +54,7 @@ HOME_DIR = $(HOME)/.newton
 BIN_DIR = $(HOME)/.newton/bin
 COMPILER = nim
 INSTALL_DIR =
+GVM_LOCAL_DIR ?=
 BACKEND =
 HAS_GVM := $(shell command -v gvm 2> /dev/null)
 
@@ -97,7 +100,7 @@ bootstrap: src/Newton/newton
 	./src/Newton/newton src/Newton/bootstrap/main.nt -o src/Newton/newton -v
 
 # Installation
-install:
+install: bootstrap
 	@# Removing Old Newton File
 	rm -f $(BIN_DIR)/newton
 	rm -f $(BIN_DIR)/nnpm
@@ -114,7 +117,11 @@ install:
 
 	@# Installing GravityVM
 	rm -rf $(HOME_DIR)/$(INSTALL_DIR)/toolchains/gvm
-	git clone -b Nightly https://github.com/Healing-A-Dev/GravityVM.git $(HOME_DIR)/$(INSTALL_DIR)/toolchains/gvm
+	@if [ -n "$(GVM_LOCAL_DIR)" ]; then \
+		cp -r "$(GVM_LOCAL_DIR)" "$(HOME_DIR)/$(INSTALL_DIR)/toolchains/gvm"; \
+	else \
+		git clone -b Nightly https://github.com/Healing-A-Dev/GravityVM.git $(HOME_DIR)/$(INSTALL_DIR)/toolchains/gvm; \
+	fi
 	$(MAKE) -C $(HOME_DIR)/$(INSTALL_DIR)/toolchains/gvm HINTS="--hints:on"
 	$(HOME_DIR)/$(INSTALL_DIR)/toolchains/gvm/gvm clean-cache
 

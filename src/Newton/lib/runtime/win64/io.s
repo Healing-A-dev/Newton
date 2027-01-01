@@ -34,12 +34,12 @@ print_string:
     mov $1, %rdi
 
 .Lps_valid:
-    test $1, %rdi; jnz .Lprint_int
-    mov -8(%rdi), %rax
-    cmp $1, %rax; je .Lprint_str
-    cmp $4, %rax; je .Lprint_str
-    cmp $3, %rax; je .Lprint_array
-    cmp $2, %rax; je .Lprint_map
+    test $1, %dil; jnz .Lprint_int
+    movzbl -8(%rdi), %eax
+    cmp $1, %eax; je .Lprint_str
+    cmp $4, %eax; je .Lprint_str
+    cmp $3, %eax; je .Lprint_array
+    cmp $2, %eax; je .Lprint_map
     jmp .Lps_done
 
 .Lprint_int:

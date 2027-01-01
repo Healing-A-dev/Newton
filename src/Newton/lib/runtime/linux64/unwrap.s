@@ -16,63 +16,68 @@
 
 .global runtime_auto_unwrap
 runtime_auto_unwrap:
-    push %rbp
-    mov %rsp, %rbp
-    sub $32, %rsp
-    mov %rdi, -8(%rbp)
-    mov %rsi, -16(%rbp)
     mov %rdi, %rax
     test $1, %al
-    jnz .Lreturn_original
-
-    mov -8(%rbp), %rdi
-    mov $1, %rsi
-    call collection_get
-
-    mov %rax, -24(%rbp)
-    test $1, %al
-    jnz .Lreturn_original
-
-    mov -24(%rbp), %rdi
-    mov -8(%rdi), %rax
-    cmp $1, %rax
-    jne .Lreturn_original
-
-    mov -24(%rbp), %rdi
-    lea .Lerr_tag(%rip), %rsi
-    call newton_strcmp
-    cmp $0, %rax
-    je .Lcrash_with_error
-
-    mov -24(%rbp), %rdi
-    lea .Lok_tag(%rip), %rsi
-    call newton_strcmp
-    cmp $0, %rax
-    je .Lunwrap_ok
-    jmp .Lreturn_original
-
-.Lreturn_original:
-    mov -8(%rbp), %rax
-    leave
+    jnz .Lret_fast
+    test %rdi, %rdi
+    jz .Lret_fast
+    cmpb $3, -8(%rdi)
+    jne .Lret_fast
+    cmpq $1, 0(%rdi)
+    jl .Lret_fast
+    mov 16(%rdi), %rcx
+    mov 0(%rcx), %rdx
+    test $1, %dl
+    jnz .Lret_fast
+    test %rdx, %rdx
+    jz .Lret_fast
+    cmpb $1, -8(%rdx)
+    jne .Lret_fast
+    # Fast inline check for "ok\0"
+    cmpb $'o', 0(%rdx)
+    jne .Lcheck_err_fast
+    cmpb $'k', 1(%rdx)
+    jne .Lret_fast
+    cmpb $0, 2(%rdx)
+    jne .Lret_fast
+    # Unwrap ["ok", val] in O(1) without a stack frame!
+    cmpq $2, 0(%rdi)
+    jl .Lok_null
+    mov 8(%rcx), %rax
+    ret
+.Lok_null:
+    mov $1, %rax
     ret
 
-.Lunwrap_ok:
-    mov -8(%rbp), %rdi
-    mov $3, %rsi
-    call collection_get
-    leave
-    ret
+.Lcheck_err_fast:
+    cmpb $'e', 0(%rdx)
+    jne .Lret_fast
+    cmpb $'r', 1(%rdx)
+    jne .Lret_fast
+    cmpb $'r', 2(%rdx)
+    jne .Lret_fast
+    cmpb $'o', 3(%rdx)
+    jne .Lret_fast
+    cmpb $'r', 4(%rdx)
+    jne .Lret_fast
+    cmpb $0, 5(%rdx)
+    jne .Lret_fast
 
-.Lcrash_with_error:
-    mov -8(%rbp), %rdi
-    mov $3, %rsi
-    call collection_get
-    mov %rax, -32(%rbp)
-
+    # Fatal error tuple ["error", msg]
+    push %rbp
+    mov %rsp, %rbp
+    sub $16, %rsp
+    mov $1, %rcx
+    cmpq $2, 0(%rdi)
+    jl .Lerr_log
+    mov 16(%rdi), %rax
+    mov 8(%rax), %rcx
+.Lerr_log:
     lea .Lstr_unwrap_file(%rip), %rdi
-    mov -16(%rbp), %rsi
     lea .Lstr_unwrap_code(%rip), %rdx
-    mov -32(%rbp), %rcx
     call sys_log_err
     mov $3, %rdi
     call exit_program
+
+.Lret_fast:
+    ret

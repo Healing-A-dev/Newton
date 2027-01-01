@@ -1,0 +1,1598 @@
+; Filename: optimizer.nt
+; Description: Whole-program DCE, AST constant folding, and static auto-unwrap elision
+using enum
+using ast
+
+fun isNode: @args node
+	if (typeof $node) == "map":
+		return 1
+	end
+	return 0
+end
+
+fun makeIntNode: @args val, line
+	set n: ast.astNode $enum.nkLiteral
+	n{"strVal"}: string $val
+	n{"isString"}: 0
+	n{"line"}: $line
+	return $n
+end
+
+fun makeStrNode: @args val, line
+	set n: ast.astNode $enum.nkLiteral
+	n{"strVal"}: $val
+	n{"isString"}: 1
+	n{"line"}: $line
+	return $n
+end
+
+fun isZero: @args node
+	if (optimizer.isNode $node) == 0: return 0 end
+	if $node{"kind"} == $enum.nkLiteral and $node{"isString"} == 0:
+		if $node{"strVal"} == "0": return 1 end
+	end
+	return 0
+end
+
+fun isOne: @args node
+	if (optimizer.isNode $node) == 0: return 0 end
+	if $node{"kind"} == $enum.nkLiteral and $node{"isString"} == 0:
+		if $node{"strVal"} == "1": return 1 end
+	end
+	return 0
+end
+
+fun isEmptyString: @args node
+	if (optimizer.isNode $node) == 0: return 0 end
+	if $node{"kind"} == $enum.nkLiteral and $node{"isString"} == 1 and $node{"strVal"} == "":
+		return 1
+	end
+	return 0
+end
+
+fun isKnownString: @args node
+	if (optimizer.isNode $node) == 0: return 0 end
+	set k: $node{"kind"}
+	if $k == $enum.nkLiteral:
+		return $node{"isString"}
+	elseif $k == $enum.nkInfix:
+		if $node{"op"} == "<<": return 1 end
+	elseif ($k == $enum.nkCall) or ($k == $enum.nkCommand):
+		set nm: $node{"callName"}
+		if ($nm == "string") or ($nm == "typeof") or ($nm == "substring") or ($nm == "__string_char"):
+			return 1
+		end
+	end
+	return 0
+end
+
+fun isPure: @args node
+	if (optimizer.isNode $node) == 0: return 1 end
+	set k: $node{"kind"}
+	if ($k == $enum.nkLiteral) or ($k == $enum.nkFloatLit) or ($k == $enum.nkVarRef):
+		return 1
+	elseif $k == $enum.nkBinaryOp:
+		set op: $node{"op"}
+		if ($op == "/") or ($op == "%"):
+			set r: $node{"right"}
+			if (optimizer.isNode $r) == 0: return 0 end
+			if $r{"kind"} != $enum.nkLiteral or $r{"isString"} == 1 or (optimizer.isZero $r) == 1:
+				return 0
+			end
+		end
+		if (optimizer.isPure $node{"left"}) == 0: return 0 end
+		return (optimizer.isPure $node{"right"})
+	elseif $k == $enum.nkInfix:
+		if (optimizer.isPure $node{"left"}) == 0: return 0 end
+		return (optimizer.isPure $node{"right"})
+	elseif $k == $enum.nkBracket:
+		set ch: $node{"children"}
+		set n: sizeof $ch
+		set i: 0
+		while $i < $n:
+			if (optimizer.isPure $ch{$i}) == 0: return 0 end
+			i: $i + 1
+		end
+		return 1
+	elseif $k == $enum.nkMapLit:
+		set ks: $node{"mapKeys"}
+		set nk: sizeof $ks
+		set i: 0
+		while $i < $nk:
+			if (optimizer.isPure $ks{$i}) == 0: return 0 end
+			i: $i + 1
+		end
+		set vs: $node{"mapValues"}
+		set nv: sizeof $vs
+		i: 0
+		while $i < $nv:
+			if (optimizer.isPure $vs{$i}) == 0: return 0 end
+			i: $i + 1
+		end
+		return 1
+	end
+	return 0
+end
+
+fun isTerminatingStmt: @args node
+	if (optimizer.isNode $node) == 0: return 0 end
+	set k: $node{"kind"}
+	if $k == $enum.nkReturn: return 1 end
+	if (($k == $enum.nkCommand) or ($k == $enum.nkCall)) and ($node{"callName"} == "break"):
+		return 1
+	end
+	return 0
+end
+
+; ==============================================================================
+; Pass 1: Constant Function Collection, Folding & Intra-Function DCE
+; ==============================================================================
+
+fun collectConstFuncs: @args prog
+	set res: ()
+	set seen: ()
+	set dup: ()
+	if (optimizer.isNode $prog) == 0: return $res end
+	set stmts: $prog{"stmts"}
+	set n: sizeof $stmts
+	set i: 0
+	while $i < $n:
+		set s: $stmts{$i}
+		if (optimizer.isNode $s) == 1 and $s{"kind"} == $enum.nkFunction:
+			set fn: $s{"fnName"}
+			if $seen{$fn} == 1:
+				dup{$fn}: 1
+			end
+			seen{$fn}: 1
+		end
+		i: $i + 1
+	end
+
+	i: 0
+	while $i < $n:
+		set s: $stmts{$i}
+		if (optimizer.isNode $s) == 1 and $s{"kind"} == $enum.nkFunction:
+			set fn: $s{"fnName"}
+			if ($s{"fnExpo"} == 0) and ($dup{$fn} == 0):
+				set body: $s{"fnBody"}
+				if (optimizer.isNode $body) == 1 and $body{"kind"} == $enum.nkBlock:
+					set bstmts: $body{"blockStmts"}
+					if (sizeof $bstmts) == 1:
+						set only: $bstmts{0}
+						if (optimizer.isNode $only) == 1 and $only{"kind"} == $enum.nkReturn:
+							set rv: $only{"returnVal"}
+							if (optimizer.isNode $rv) == 1 and $rv{"kind"} == $enum.nkLiteral:
+								res{$fn}: $rv
+							end
+						end
+					end
+				end
+			end
+		end
+		i: $i + 1
+	end
+	return $res
+end
+
+fun collectLocalVarUsage: @args node, reads, assigns
+	if (optimizer.isNode $node) == 0: return 0 end
+	set k: $node{"kind"}
+	if $k == $enum.nkBlock:
+		set bs: $node{"blockStmts"}
+		set n: sizeof $bs
+		set i: 0
+		while $i < $n:
+			optimizer.collectLocalVarUsage $bs{$i}, $reads, $assigns
+			i: $i + 1
+		end
+	elseif ($k == $enum.nkVarDecl) or ($k == $enum.nkGlobalDecl):
+		optimizer.collectLocalVarUsage $node{"varValue"}, $reads, $assigns
+	elseif $k == $enum.nkAssignment:
+		set vn: $node{"varName"}
+		assigns{$vn}: 1
+		optimizer.collectLocalVarUsage $node{"varValue"}, $reads, $assigns
+	elseif $k == $enum.nkDestructDecl:
+		optimizer.collectLocalVarUsage $node{"destructVal"}, $reads, $assigns
+	elseif $k == $enum.nkVarRef:
+		set rn: $node{"refName"}
+		reads{$rn}: 1
+	elseif $k == $enum.nkReturn:
+		optimizer.collectLocalVarUsage $node{"returnVal"}, $reads, $assigns
+	elseif $k == $enum.nkIf:
+		optimizer.collectLocalVarUsage $node{"condition"}, $reads, $assigns
+		optimizer.collectLocalVarUsage $node{"thenBranch"}, $reads, $assigns
+		optimizer.collectLocalVarUsage $node{"elseBranch"}, $reads, $assigns
+	elseif $k == $enum.nkWhile:
+		optimizer.collectLocalVarUsage $node{"whileCondition"}, $reads, $assigns
+		optimizer.collectLocalVarUsage $node{"whileBody"}, $reads, $assigns
+	elseif $k == $enum.nkLoop:
+		set la: $node{"loopArgs"}
+		set n: sizeof $la
+		set i: 0
+		while $i < $n:
+			optimizer.collectLocalVarUsage $la{$i}, $reads, $assigns
+			i: $i + 1
+		end
+		optimizer.collectLocalVarUsage $node{"loopBody"}, $reads, $assigns
+	elseif $k == $enum.nkForeachFile:
+		optimizer.collectLocalVarUsage $node{"fileLoopTarget"}, $reads, $assigns
+		optimizer.collectLocalVarUsage $node{"fileLoopBody"}, $reads, $assigns
+	elseif $k == $enum.nkForeachMap:
+		optimizer.collectLocalVarUsage $node{"mapLoopTarget"}, $reads, $assigns
+		optimizer.collectLocalVarUsage $node{"mapLoopBody"}, $reads, $assigns
+	elseif $k == $enum.nkMatch:
+		optimizer.collectLocalVarUsage $node{"matchTarget"}, $reads, $assigns
+		set brs: $node{"matchBranches"}
+		set n: sizeof $brs
+		set i: 0
+		while $i < $n:
+			set b: $brs{$i}
+			if (optimizer.isNode $b) == 1:
+				optimizer.collectLocalVarUsage $b{"branchCond"}, $reads, $assigns
+				optimizer.collectLocalVarUsage $b{"branchBody"}, $reads, $assigns
+			end
+			i: $i + 1
+		end
+	elseif ($k == $enum.nkCall) or ($k == $enum.nkCommand) or ($k == $enum.nkCallDynamic):
+		optimizer.collectLocalVarUsage $node{"callTarget"}, $reads, $assigns
+		set ca: $node{"callArgs"}
+		set n: sizeof $ca
+		set i: 0
+		while $i < $n:
+			optimizer.collectLocalVarUsage $ca{$i}, $reads, $assigns
+			i: $i + 1
+		end
+	elseif ($k == $enum.nkBinaryOp) or ($k == $enum.nkInfix):
+		optimizer.collectLocalVarUsage $node{"left"}, $reads, $assigns
+		optimizer.collectLocalVarUsage $node{"right"}, $reads, $assigns
+	elseif $k == $enum.nkBracket:
+		set ch: $node{"children"}
+		set n: sizeof $ch
+		set i: 0
+		while $i < $n:
+			optimizer.collectLocalVarUsage $ch{$i}, $reads, $assigns
+			i: $i + 1
+		end
+	elseif $k == $enum.nkMapLit:
+		set ks: $node{"mapKeys"}
+		set nk: sizeof $ks
+		set i: 0
+		while $i < $nk:
+			optimizer.collectLocalVarUsage $ks{$i}, $reads, $assigns
+			i: $i + 1
+		end
+		set vs: $node{"mapValues"}
+		set nv: sizeof $vs
+		i: 0
+		while $i < $nv:
+			optimizer.collectLocalVarUsage $vs{$i}, $reads, $assigns
+			i: $i + 1
+		end
+	elseif $k == $enum.nkMapGet:
+		optimizer.collectLocalVarUsage $node{"targetMap"}, $reads, $assigns
+		optimizer.collectLocalVarUsage $node{"targetKey"}, $reads, $assigns
+	elseif $k == $enum.nkDel:
+		optimizer.collectLocalVarUsage $node{"delMap"}, $reads, $assigns
+		optimizer.collectLocalVarUsage $node{"delKey"}, $reads, $assigns
+	end
+	return 0
+end
+
+fun pruneDeadLocals: @args node, reads, assigns
+	if (optimizer.isNode $node) == 0: return 0 end
+	set k: $node{"kind"}
+	if $k == $enum.nkBlock:
+		set bs: $node{"blockStmts"}
+		set n: sizeof $bs
+		set kept: []
+		set i: 0
+		while $i < $n:
+			set s: $bs{$i}
+			if (optimizer.isNode $s) == 1:
+				set drop: 0
+				if $s{"kind"} == $enum.nkVarDecl:
+					set vn: $s{"varName"}
+					if ($reads{$vn} == 0) and ($assigns{$vn} == 0):
+						if (optimizer.isPure $s{"varValue"}) == 1:
+							drop: 1
+						end
+					end
+				end
+				if $drop == 0:
+					optimizer.pruneDeadLocals $s, $reads, $assigns
+					kept{(sizeof $kept)}: $s
+				end
+			end
+			i: $i + 1
+		end
+		node{"blockStmts"}: $kept
+	elseif $k == $enum.nkIf:
+		optimizer.pruneDeadLocals $node{"thenBranch"}, $reads, $assigns
+		optimizer.pruneDeadLocals $node{"elseBranch"}, $reads, $assigns
+	elseif $k == $enum.nkWhile:
+		optimizer.pruneDeadLocals $node{"whileBody"}, $reads, $assigns
+	elseif $k == $enum.nkLoop:
+		optimizer.pruneDeadLocals $node{"loopBody"}, $reads, $assigns
+	elseif $k == $enum.nkForeachFile:
+		optimizer.pruneDeadLocals $node{"fileLoopBody"}, $reads, $assigns
+	elseif $k == $enum.nkForeachMap:
+		optimizer.pruneDeadLocals $node{"mapLoopBody"}, $reads, $assigns
+	elseif $k == $enum.nkMatch:
+		set brs: $node{"matchBranches"}
+		set n: sizeof $brs
+		set i: 0
+		while $i < $n:
+			set b: $brs{$i}
+			if (optimizer.isNode $b) == 1:
+				optimizer.pruneDeadLocals $b{"branchBody"}, $reads, $assigns
+			end
+			i: $i + 1
+		end
+	end
+	return 0
+end
+
+fun optimizeBlockStmts: @args stmts, constFuncs
+	set res: []
+	set n: sizeof $stmts
+	set i: 0
+	while $i < $n:
+		set optS: optimizer.optimizePass $stmts{$i}, $constFuncs
+		if (optimizer.isNode $optS) == 1:
+			set skip: 0
+			if $optS{"kind"} == $enum.nkBlock:
+				if (sizeof $optS{"blockStmts"}) == 0:
+					skip: 1
+				end
+			end
+			if $skip == 0:
+				res{(sizeof $res)}: $optS
+				if (optimizer.isTerminatingStmt $optS) == 1:
+					break
+				end
+			end
+		end
+		i: $i + 1
+	end
+	return $res
+end
+
+fun optimizeSeq: @args nodes, constFuncs
+	set res: []
+	set n: sizeof $nodes
+	set i: 0
+	while $i < $n:
+		set optN: optimizer.optimizePass $nodes{$i}, $constFuncs
+		if (optimizer.isNode $optN) == 1:
+			res{(sizeof $res)}: $optN
+		end
+		i: $i + 1
+	end
+	return $res
+end
+
+fun optimizePass: @args node, constFuncs
+	if (optimizer.isNode $node) == 0: return $node end
+	set k: $node{"kind"}
+
+	if $k == $enum.nkProgram:
+		node{"stmts"}: optimizer.optimizeBlockStmts $node{"stmts"}, $constFuncs
+		return $node
+	elseif $k == $enum.nkBlock:
+		node{"blockStmts"}: optimizer.optimizeBlockStmts $node{"blockStmts"}, $constFuncs
+		return $node
+	elseif $k == $enum.nkFunction:
+		node{"fnBody"}: optimizer.optimizePass $node{"fnBody"}, $constFuncs
+		set reads: ()
+		set assigns: ()
+		optimizer.collectLocalVarUsage $node{"fnBody"}, $reads, $assigns
+		optimizer.pruneDeadLocals $node{"fnBody"}, $reads, $assigns
+		return $node
+	elseif ($k == $enum.nkVarDecl) or ($k == $enum.nkGlobalDecl) or ($k == $enum.nkAssignment):
+		node{"varValue"}: optimizer.optimizePass $node{"varValue"}, $constFuncs
+		return $node
+	elseif $k == $enum.nkDestructDecl:
+		node{"destructVal"}: optimizer.optimizePass $node{"destructVal"}, $constFuncs
+		return $node
+	elseif $k == $enum.nkReturn:
+		if (optimizer.isNode $node{"returnVal"}) == 1:
+			node{"returnVal"}: optimizer.optimizePass $node{"returnVal"}, $constFuncs
+		end
+		return $node
+	elseif $k == $enum.nkIf:
+		set cond: optimizer.optimizePass $node{"condition"}, $constFuncs
+		set tb: optimizer.optimizePass $node{"thenBranch"}, $constFuncs
+		set eb: optimizer.optimizePass $node{"elseBranch"}, $constFuncs
+		node{"condition"}: $cond
+		node{"thenBranch"}: $tb
+		node{"elseBranch"}: $eb
+		if (optimizer.isNode $cond) == 1 and $cond{"kind"} == $enum.nkLiteral:
+			if $cond{"isString"} == 0:
+				if (optimizer.isZero $cond) == 1:
+					if (optimizer.isNode $eb) == 1: return $eb end
+					return ast.astNode $enum.nkBlock
+				else:
+					return $tb
+				end
+			else:
+				if (sizeof $cond{"strVal"}) > 0:
+					return $tb
+				else:
+					if (optimizer.isNode $eb) == 1: return $eb end
+					return ast.astNode $enum.nkBlock
+				end
+			end
+		end
+		return $node
+	elseif $k == $enum.nkWhile:
+		set cond: optimizer.optimizePass $node{"whileCondition"}, $constFuncs
+		node{"whileCondition"}: $cond
+		node{"whileBody"}: optimizer.optimizePass $node{"whileBody"}, $constFuncs
+		if (optimizer.isZero $cond) == 1:
+			return ast.astNode $enum.nkBlock
+		end
+		return $node
+	elseif $k == $enum.nkLoop:
+		node{"loopArgs"}: optimizer.optimizeSeq $node{"loopArgs"}, $constFuncs
+		node{"loopBody"}: optimizer.optimizePass $node{"loopBody"}, $constFuncs
+		return $node
+	elseif $k == $enum.nkForeachFile:
+		node{"fileLoopTarget"}: optimizer.optimizePass $node{"fileLoopTarget"}, $constFuncs
+		node{"fileLoopBody"}: optimizer.optimizePass $node{"fileLoopBody"}, $constFuncs
+		return $node
+	elseif $k == $enum.nkForeachMap:
+		node{"mapLoopTarget"}: optimizer.optimizePass $node{"mapLoopTarget"}, $constFuncs
+		node{"mapLoopBody"}: optimizer.optimizePass $node{"mapLoopBody"}, $constFuncs
+		return $node
+	elseif $k == $enum.nkMatch:
+		set tgt: optimizer.optimizePass $node{"matchTarget"}, $constFuncs
+		node{"matchTarget"}: $tgt
+		set brs: $node{"matchBranches"}
+		set nb: sizeof $brs
+		set i: 0
+		while $i < $nb:
+			set b: $brs{$i}
+			if (optimizer.isNode $b) == 1:
+				b{"branchCond"}: optimizer.optimizePass $b{"branchCond"}, $constFuncs
+				b{"branchBody"}: optimizer.optimizePass $b{"branchBody"}, $constFuncs
+			end
+			i: $i + 1
+		end
+		if (optimizer.isNode $tgt) == 1 and $tgt{"kind"} == $enum.nkLiteral:
+			set allPriorLit: 1
+			i: 0
+			while $i < $nb:
+				set b: $brs{$i}
+				if (optimizer.isNode $b) == 1:
+					set bc: $b{"branchCond"}
+					if (optimizer.isNode $bc) == 0:
+						if $allPriorLit == 1 and (optimizer.isNode $b{"branchBody"}) == 1:
+							return $b{"branchBody"}
+						end
+						break
+					elseif $bc{"kind"} == $enum.nkLiteral and $bc{"isString"} == $tgt{"isString"}:
+						if $bc{"strVal"} == $tgt{"strVal"}:
+							if $allPriorLit == 1 and (optimizer.isNode $b{"branchBody"}) == 1:
+								return $b{"branchBody"}
+							end
+							break
+						end
+					else:
+						allPriorLit: 0
+					end
+				end
+				i: $i + 1
+			end
+		end
+		return $node
+	elseif ($k == $enum.nkCall) or ($k == $enum.nkCommand):
+		set cargs: optimizer.optimizeSeq $node{"callArgs"}, $constFuncs
+		node{"callArgs"}: $cargs
+		set cname: $node{"callName"}
+		set lit: $constFuncs{$cname}
+		if (optimizer.isNode $lit) == 1:
+			set allPure: 1
+			set na: sizeof $cargs
+			set ai: 0
+			while $ai < $na:
+				if (optimizer.isPure $cargs{$ai}) == 0:
+					allPure: 0
+					break
+				end
+				ai: $ai + 1
+			end
+			if $allPure == 1:
+				set ln: ast.astNode $enum.nkLiteral
+				ln{"strVal"}: $lit{"strVal"}
+				ln{"isString"}: $lit{"isString"}
+				ln{"line"}: $node{"line"}
+				return $ln
+			end
+		end
+		return $node
+	elseif $k == $enum.nkCallDynamic:
+		if (optimizer.isNode $node{"callTarget"}) == 1:
+			node{"callTarget"}: optimizer.optimizePass $node{"callTarget"}, $constFuncs
+		end
+		node{"callArgs"}: optimizer.optimizeSeq $node{"callArgs"}, $constFuncs
+		return $node
+	elseif $k == $enum.nkBracket:
+		node{"children"}: optimizer.optimizeSeq $node{"children"}, $constFuncs
+		return $node
+	elseif $k == $enum.nkMapLit:
+		node{"mapKeys"}: optimizer.optimizeSeq $node{"mapKeys"}, $constFuncs
+		node{"mapValues"}: optimizer.optimizeSeq $node{"mapValues"}, $constFuncs
+		return $node
+	elseif $k == $enum.nkMapGet:
+		node{"targetMap"}: optimizer.optimizePass $node{"targetMap"}, $constFuncs
+		node{"targetKey"}: optimizer.optimizePass $node{"targetKey"}, $constFuncs
+		return $node
+	elseif $k == $enum.nkDel:
+		node{"delMap"}: optimizer.optimizePass $node{"delMap"}, $constFuncs
+		node{"delKey"}: optimizer.optimizePass $node{"delKey"}, $constFuncs
+		return $node
+	elseif $k == $enum.nkBinaryOp:
+		set l: optimizer.optimizePass $node{"left"}, $constFuncs
+		set r: optimizer.optimizePass $node{"right"}, $constFuncs
+		node{"left"}: $l
+		node{"right"}: $r
+		set op: $node{"op"}
+		set line: $node{"line"}
+
+		if (optimizer.isNode $l) == 1 and (optimizer.isNode $r) == 1:
+			if $l{"kind"} == $enum.nkLiteral and $r{"kind"} == $enum.nkLiteral:
+				if ($l{"isString"} == 0) and ($r{"isString"} == 0):
+					set lv: int $l{"strVal"}
+					set rv: int $r{"strVal"}
+					if $op == "+": return optimizer.makeIntNode ($lv + $rv), $line
+					elseif $op == "-": return optimizer.makeIntNode ($lv - $rv), $line
+					elseif $op == "*": return optimizer.makeIntNode ($lv * $rv), $line
+					elseif $op == "%":
+						if $rv != 0: return optimizer.makeIntNode ($lv % $rv), $line end
+					elseif $op == ">>": return optimizer.makeIntNode ($lv >> $rv), $line
+					elseif $op == "shl": return optimizer.makeIntNode ($lv shl $rv), $line
+					elseif $op == "^": return optimizer.makeIntNode ($lv ^ $rv), $line
+					elseif $op == "<":
+						if $lv < $rv: return optimizer.makeIntNode 1, $line end
+						return optimizer.makeIntNode 0, $line
+					elseif $op == ">":
+						if $lv > $rv: return optimizer.makeIntNode 1, $line end
+						return optimizer.makeIntNode 0, $line
+					elseif $op == "<=":
+						if $lv <= $rv: return optimizer.makeIntNode 1, $line end
+						return optimizer.makeIntNode 0, $line
+					elseif $op == ">=":
+						if $lv >= $rv: return optimizer.makeIntNode 1, $line end
+						return optimizer.makeIntNode 0, $line
+					elseif $op == "==":
+						if $lv == $rv: return optimizer.makeIntNode 1, $line end
+						return optimizer.makeIntNode 0, $line
+					elseif $op == "!=":
+						if $lv != $rv: return optimizer.makeIntNode 1, $line end
+						return optimizer.makeIntNode 0, $line
+					elseif $op == "and":
+						if ($lv != 0) and ($rv != 0): return optimizer.makeIntNode 1, $line end
+						return optimizer.makeIntNode 0, $line
+					elseif $op == "or":
+						if ($lv != 0) or ($rv != 0): return optimizer.makeIntNode 1, $line end
+						return optimizer.makeIntNode 0, $line
+					elseif $op == "not":
+						if $rv == 0: return optimizer.makeIntNode 1, $line end
+						return optimizer.makeIntNode 0, $line
+					end
+				elseif ($l{"isString"} == 1) and ($r{"isString"} == 1):
+					if $op == "==":
+						if $l{"strVal"} == $r{"strVal"}: return optimizer.makeIntNode 1, $line end
+						return optimizer.makeIntNode 0, $line
+					elseif $op == "!=":
+						if $l{"strVal"} != $r{"strVal"}: return optimizer.makeIntNode 1, $line end
+						return optimizer.makeIntNode 0, $line
+					end
+				end
+			end
+		end
+
+		if $op == "+":
+			if (optimizer.isZero $l) == 1: return $r end
+			if (optimizer.isZero $r) == 1: return $l end
+		elseif $op == "-":
+			if (optimizer.isZero $r) == 1: return $l end
+		elseif $op == "*":
+			if (optimizer.isOne $l) == 1: return $r end
+			if (optimizer.isOne $r) == 1: return $l end
+			if (optimizer.isZero $l) == 1 and (optimizer.isPure $r) == 1: return optimizer.makeIntNode 0, $line end
+			if (optimizer.isZero $r) == 1 and (optimizer.isPure $l) == 1: return optimizer.makeIntNode 0, $line end
+		elseif $op == "/":
+			if (optimizer.isOne $r) == 1: return $l end
+		elseif $op == "and":
+			if (optimizer.isZero $l) == 1 and (optimizer.isPure $r) == 1: return optimizer.makeIntNode 0, $line end
+			if (optimizer.isZero $r) == 1 and (optimizer.isPure $l) == 1: return optimizer.makeIntNode 0, $line end
+			if (optimizer.isOne $l) == 1: return $r end
+			if (optimizer.isOne $r) == 1: return $l end
+		elseif $op == "or":
+			if (optimizer.isOne $l) == 1 and (optimizer.isPure $r) == 1: return optimizer.makeIntNode 1, $line end
+			if (optimizer.isOne $r) == 1 and (optimizer.isPure $l) == 1: return optimizer.makeIntNode 1, $line end
+			if (optimizer.isZero $l) == 1: return $r end
+			if (optimizer.isZero $r) == 1: return $l end
+		end
+		return $node
+	elseif $k == $enum.nkInfix:
+		set l: optimizer.optimizePass $node{"left"}, $constFuncs
+		set r: optimizer.optimizePass $node{"right"}, $constFuncs
+		node{"left"}: $l
+		node{"right"}: $r
+		if $node{"op"} == "<<":
+			if (optimizer.isNode $l) == 1 and (optimizer.isNode $r) == 1:
+				if $l{"kind"} == $enum.nkLiteral and $r{"kind"} == $enum.nkLiteral:
+					if ($l{"isString"} == 1) or ($r{"isString"} == 1):
+						return optimizer.makeStrNode ($l{"strVal"} << $r{"strVal"}), $node{"line"}
+					end
+				end
+			end
+			if (optimizer.isEmptyString $l) == 1 and (optimizer.isKnownString $r) == 1: return $r end
+			if (optimizer.isEmptyString $r) == 1 and (optimizer.isKnownString $l) == 1: return $l end
+		end
+		return $node
+	end
+	return $node
+end
+
+; ==============================================================================
+; Pass 2: Whole-Program Reachability DCE (Function & Global Tree-Shaking)
+; ==============================================================================
+
+fun collectRefs: @args node, allFuncs, pureGlobals, liveFuncs, funcQueue, liveGlobals, globalQueue
+	if (optimizer.isNode $node) == 0: return 0 end
+	set k: $node{"kind"}
+
+	if $k == $enum.nkBlock:
+		set bs: $node{"blockStmts"}
+		set n: sizeof $bs
+		set i: 0
+		while $i < $n:
+			optimizer.collectRefs $bs{$i}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+			i: $i + 1
+		end
+	elseif ($k == $enum.nkVarDecl) or ($k == $enum.nkGlobalDecl):
+		optimizer.collectRefs $node{"varValue"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+	elseif $k == $enum.nkAssignment:
+		set vn: $node{"varName"}
+		if (typeof $pureGlobals{$vn}) == "list" and $liveGlobals{$vn} == 0:
+			liveGlobals{$vn}: 1
+			globalQueue{(sizeof $globalQueue)}: $vn
+		end
+		optimizer.collectRefs $node{"varValue"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+	elseif $k == $enum.nkDestructDecl:
+		optimizer.collectRefs $node{"destructVal"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+	elseif $k == $enum.nkVarRef:
+		set rn: $node{"refName"}
+		if (typeof $allFuncs{$rn}) == "list" and $liveFuncs{$rn} == 0:
+			liveFuncs{$rn}: 1
+			funcQueue{(sizeof $funcQueue)}: $rn
+		end
+		if (typeof $pureGlobals{$rn}) == "list" and $liveGlobals{$rn} == 0:
+			liveGlobals{$rn}: 1
+			globalQueue{(sizeof $globalQueue)}: $rn
+		end
+	elseif $k == $enum.nkReturn:
+		optimizer.collectRefs $node{"returnVal"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+	elseif $k == $enum.nkIf:
+		optimizer.collectRefs $node{"condition"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+		optimizer.collectRefs $node{"thenBranch"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+		optimizer.collectRefs $node{"elseBranch"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+	elseif $k == $enum.nkWhile:
+		optimizer.collectRefs $node{"whileCondition"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+		optimizer.collectRefs $node{"whileBody"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+	elseif $k == $enum.nkLoop:
+		set la: $node{"loopArgs"}
+		set n: sizeof $la
+		set i: 0
+		while $i < $n:
+			optimizer.collectRefs $la{$i}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+			i: $i + 1
+		end
+		optimizer.collectRefs $node{"loopBody"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+	elseif $k == $enum.nkForeachFile:
+		optimizer.collectRefs $node{"fileLoopTarget"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+		optimizer.collectRefs $node{"fileLoopBody"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+	elseif $k == $enum.nkForeachMap:
+		optimizer.collectRefs $node{"mapLoopTarget"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+		optimizer.collectRefs $node{"mapLoopBody"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+	elseif $k == $enum.nkMatch:
+		optimizer.collectRefs $node{"matchTarget"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+		set brs: $node{"matchBranches"}
+		set n: sizeof $brs
+		set i: 0
+		while $i < $n:
+			set b: $brs{$i}
+			if (optimizer.isNode $b) == 1:
+				optimizer.collectRefs $b{"branchCond"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+				optimizer.collectRefs $b{"branchBody"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+			end
+			i: $i + 1
+		end
+	elseif ($k == $enum.nkCall) or ($k == $enum.nkCommand):
+		set cn: $node{"callName"}
+		if (typeof $allFuncs{$cn}) == "list" and $liveFuncs{$cn} == 0:
+			liveFuncs{$cn}: 1
+			funcQueue{(sizeof $funcQueue)}: $cn
+		end
+		set ca: $node{"callArgs"}
+		set n: sizeof $ca
+		set i: 0
+		while $i < $n:
+			optimizer.collectRefs $ca{$i}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+			i: $i + 1
+		end
+	elseif $k == $enum.nkCallDynamic:
+		optimizer.collectRefs $node{"callTarget"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+		set ca: $node{"callArgs"}
+		set n: sizeof $ca
+		set i: 0
+		while $i < $n:
+			optimizer.collectRefs $ca{$i}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+			i: $i + 1
+		end
+	elseif ($k == $enum.nkBinaryOp) or ($k == $enum.nkInfix):
+		optimizer.collectRefs $node{"left"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+		optimizer.collectRefs $node{"right"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+	elseif $k == $enum.nkBracket:
+		set ch: $node{"children"}
+		set n: sizeof $ch
+		set i: 0
+		while $i < $n:
+			optimizer.collectRefs $ch{$i}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+			i: $i + 1
+		end
+	elseif $k == $enum.nkMapLit:
+		set ks: $node{"mapKeys"}
+		set nk: sizeof $ks
+		set i: 0
+		while $i < $nk:
+			optimizer.collectRefs $ks{$i}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+			i: $i + 1
+		end
+		set vs: $node{"mapValues"}
+		set nv: sizeof $vs
+		i: 0
+		while $i < $nv:
+			optimizer.collectRefs $vs{$i}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+			i: $i + 1
+		end
+	elseif $k == $enum.nkMapGet:
+		optimizer.collectRefs $node{"targetMap"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+		optimizer.collectRefs $node{"targetKey"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+	elseif $k == $enum.nkDel:
+		optimizer.collectRefs $node{"delMap"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+		optimizer.collectRefs $node{"delKey"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+	end
+	return 0
+end
+
+fun shakeProgram: @args prog
+	if (optimizer.isNode $prog) == 0: return 0 end
+	set stmts: $prog{"stmts"}
+	set n: sizeof $stmts
+
+	set allFuncs: ()
+	set pureGlobals: ()
+	set isPureGlobalNode: []
+
+	set i: 0
+	while $i < $n:
+		set s: $stmts{$i}
+		set pgFlag: 0
+		if (optimizer.isNode $s) == 1:
+			if $s{"kind"} == $enum.nkFunction:
+				set fn: $s{"fnName"}
+				set flist: $allFuncs{$fn}
+				if (typeof $flist) != "list":
+					flist: []
+					allFuncs{$fn}: $flist
+				end
+				flist{(sizeof $flist)}: $s
+			elseif $s{"kind"} == $enum.nkGlobalDecl:
+				if (optimizer.isPure $s{"varValue"}) == 1:
+					pgFlag: 1
+					set gn: $s{"varName"}
+					set glist: $pureGlobals{$gn}
+					if (typeof $glist) != "list":
+						glist: []
+						pureGlobals{$gn}: $glist
+					end
+					glist{(sizeof $glist)}: $s
+				end
+			end
+		end
+		isPureGlobalNode{$i}: $pgFlag
+		i: $i + 1
+	end
+
+	set liveFuncs: ()
+	set liveGlobals: ()
+	set funcQueue: []
+	set globalQueue: []
+
+	if (typeof $allFuncs{"main"}) == "list":
+		liveFuncs{"main"}: 1
+		funcQueue{(sizeof $funcQueue)}: "main"
+	end
+
+	i: 0
+	while $i < $n:
+		set s: $stmts{$i}
+		if (optimizer.isNode $s) == 1:
+			if $s{"kind"} == $enum.nkFunction:
+				if $s{"fnExpo"} == 1:
+					set fn: $s{"fnName"}
+					if $liveFuncs{$fn} == 0:
+						liveFuncs{$fn}: 1
+						funcQueue{(sizeof $funcQueue)}: $fn
+					end
+				end
+			elseif $isPureGlobalNode{$i} == 0:
+				optimizer.collectRefs $s, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+			end
+		end
+		i: $i + 1
+	end
+
+	set fIdx: 0
+	set gIdx: 0
+	while ($fIdx < (sizeof $funcQueue)) or ($gIdx < (sizeof $globalQueue)):
+		while $fIdx < (sizeof $funcQueue):
+			set fn: $funcQueue{$fIdx}
+			fIdx: $fIdx + 1
+			set flist: $allFuncs{$fn}
+			set flen: sizeof $flist
+			set j: 0
+			while $j < $flen:
+				set fnode: $flist{$j}
+				optimizer.collectRefs $fnode{"fnBody"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+				j: $j + 1
+			end
+		end
+		while $gIdx < (sizeof $globalQueue):
+			set gn: $globalQueue{$gIdx}
+			gIdx: $gIdx + 1
+			set glist: $pureGlobals{$gn}
+			set glen: sizeof $glist
+			set j: 0
+			while $j < $glen:
+				set gnode: $glist{$j}
+				optimizer.collectRefs $gnode{"varValue"}, $allFuncs, $pureGlobals, $liveFuncs, $funcQueue, $liveGlobals, $globalQueue
+				j: $j + 1
+			end
+		end
+	end
+
+	set kept: []
+	i: 0
+	while $i < $n:
+		set s: $stmts{$i}
+		if (optimizer.isNode $s) == 1:
+			if $s{"kind"} == $enum.nkFunction:
+				if $liveFuncs{$s{"fnName"}} == 1:
+					kept{(sizeof $kept)}: $s
+				end
+			elseif $isPureGlobalNode{$i} == 1:
+				if $liveGlobals{$s{"varName"}} == 1:
+					kept{(sizeof $kept)}: $s
+				end
+			else:
+				kept{(sizeof $kept)}: $s
+			end
+		end
+		i: $i + 1
+	end
+	prog{"stmts"}: $kept
+	return 0
+end
+
+; ==============================================================================
+; Pass 3: Static Auto-Unwrap Elision
+; ==============================================================================
+
+fun makeBuiltinSet:
+	set b: ()
+	b{"sizeof"}: 1
+	b{"typeof"}: 1
+	b{"int"}: 1
+	b{"string"}: 1
+	b{"float"}: 1
+	b{"substring"}: 1
+	b{"__string_ord"}: 1
+	b{"__string_char"}: 1
+	b{"__math_xor"}: 1
+	b{"__file_size"}: 1
+	b{"__sys_getenv"}: 1
+	b{"__sys_time_now"}: 1
+	b{"__proc_sleep_ms"}: 1
+	b{"__net_sendfile"}: 1
+	b{"__sys_collection_delete"}: 1
+	b{"sys_argc"}: 1
+	b{"sys_argv"}: 1
+	b{"sys_open"}: 1
+	b{"sys_read"}: 1
+	b{"sys_write"}: 1
+	b{"sys_close"}: 1
+	b{"sys_mkdir"}: 1
+	b{"sys_access"}: 1
+	b{"sys_exec"}: 1
+	b{"sys_err"}: 1
+	b{"read_file"}: 1
+	b{"proc_pid"}: 1
+	b{"proc_fork"}: 1
+	b{"proc_wait"}: 1
+	b{"proc_wait_nohang"}: 1
+	b{"__proc_wait_status"}: 1
+	b{"proc_exit"}: 1
+	b{"proc_sleep"}: 1
+	b{"net_create"}: 1
+	b{"net_bind"}: 1
+	b{"net_listen"}: 1
+	b{"net_accept"}: 1
+	b{"net_connect"}: 1
+	b{"net_send"}: 1
+	b{"net_recv"}: 1
+	b{"net_close"}: 1
+	b{"set_index"}: 1
+	b{"prints"}: 1
+	b{"break"}: 1
+	b{"extern"}: 1
+	b{"input"}: 1
+	return $b
+end
+
+fun scanAddrTaken: @args n, funcDefs, addrTaken
+	if (optimizer.isNode $n) == 0: return 0 end
+	set k: $n{"kind"}
+	if $k == $enum.nkProgram:
+		set st: $n{"stmts"}
+		set ln: sizeof $st
+		set i: 0
+		while $i < $ln:
+			optimizer.scanAddrTaken $st{$i}, $funcDefs, $addrTaken
+			i: $i + 1
+		end
+	elseif $k == $enum.nkBlock:
+		set bs: $n{"blockStmts"}
+		set ln: sizeof $bs
+		set i: 0
+		while $i < $ln:
+			optimizer.scanAddrTaken $bs{$i}, $funcDefs, $addrTaken
+			i: $i + 1
+		end
+	elseif $k == $enum.nkFunction:
+		optimizer.scanAddrTaken $n{"fnBody"}, $funcDefs, $addrTaken
+	elseif ($k == $enum.nkVarDecl) or ($k == $enum.nkGlobalDecl) or ($k == $enum.nkAssignment):
+		optimizer.scanAddrTaken $n{"varValue"}, $funcDefs, $addrTaken
+	elseif $k == $enum.nkDestructDecl:
+		optimizer.scanAddrTaken $n{"destructVal"}, $funcDefs, $addrTaken
+	elseif $k == $enum.nkVarRef:
+		set rn: $n{"refName"}
+		if (optimizer.isNode $funcDefs{$rn}) == 1:
+			addrTaken{$rn}: 1
+		end
+	elseif $k == $enum.nkReturn:
+		optimizer.scanAddrTaken $n{"returnVal"}, $funcDefs, $addrTaken
+	elseif $k == $enum.nkIf:
+		optimizer.scanAddrTaken $n{"condition"}, $funcDefs, $addrTaken
+		optimizer.scanAddrTaken $n{"thenBranch"}, $funcDefs, $addrTaken
+		optimizer.scanAddrTaken $n{"elseBranch"}, $funcDefs, $addrTaken
+	elseif $k == $enum.nkWhile:
+		optimizer.scanAddrTaken $n{"whileCondition"}, $funcDefs, $addrTaken
+		optimizer.scanAddrTaken $n{"whileBody"}, $funcDefs, $addrTaken
+	elseif $k == $enum.nkLoop:
+		set la: $n{"loopArgs"}
+		set ln: sizeof $la
+		set i: 0
+		while $i < $ln:
+			optimizer.scanAddrTaken $la{$i}, $funcDefs, $addrTaken
+			i: $i + 1
+		end
+		optimizer.scanAddrTaken $n{"loopBody"}, $funcDefs, $addrTaken
+	elseif $k == $enum.nkForeachFile:
+		optimizer.scanAddrTaken $n{"fileLoopTarget"}, $funcDefs, $addrTaken
+		optimizer.scanAddrTaken $n{"fileLoopBody"}, $funcDefs, $addrTaken
+	elseif $k == $enum.nkForeachMap:
+		optimizer.scanAddrTaken $n{"mapLoopTarget"}, $funcDefs, $addrTaken
+		optimizer.scanAddrTaken $n{"mapLoopBody"}, $funcDefs, $addrTaken
+	elseif $k == $enum.nkMatch:
+		optimizer.scanAddrTaken $n{"matchTarget"}, $funcDefs, $addrTaken
+		set brs: $n{"matchBranches"}
+		set ln: sizeof $brs
+		set i: 0
+		while $i < $ln:
+			set b: $brs{$i}
+			if (optimizer.isNode $b) == 1:
+				optimizer.scanAddrTaken $b{"branchCond"}, $funcDefs, $addrTaken
+				optimizer.scanAddrTaken $b{"branchBody"}, $funcDefs, $addrTaken
+			end
+			i: $i + 1
+		end
+	elseif ($k == $enum.nkCall) or ($k == $enum.nkCommand) or ($k == $enum.nkCallDynamic):
+		optimizer.scanAddrTaken $n{"callTarget"}, $funcDefs, $addrTaken
+		set ca: $n{"callArgs"}
+		set ln: sizeof $ca
+		set i: 0
+		while $i < $ln:
+			optimizer.scanAddrTaken $ca{$i}, $funcDefs, $addrTaken
+			i: $i + 1
+		end
+	elseif ($k == $enum.nkBinaryOp) or ($k == $enum.nkInfix):
+		optimizer.scanAddrTaken $n{"left"}, $funcDefs, $addrTaken
+		optimizer.scanAddrTaken $n{"right"}, $funcDefs, $addrTaken
+	elseif $k == $enum.nkBracket:
+		set ch: $n{"children"}
+		set ln: sizeof $ch
+		set i: 0
+		while $i < $ln:
+			optimizer.scanAddrTaken $ch{$i}, $funcDefs, $addrTaken
+			i: $i + 1
+		end
+	elseif $k == $enum.nkMapLit:
+		set ks: $n{"mapKeys"}
+		set nk: sizeof $ks
+		set i: 0
+		while $i < $nk:
+			optimizer.scanAddrTaken $ks{$i}, $funcDefs, $addrTaken
+			i: $i + 1
+		end
+		set vs: $n{"mapValues"}
+		set nv: sizeof $vs
+		i: 0
+		while $i < $nv:
+			optimizer.scanAddrTaken $vs{$i}, $funcDefs, $addrTaken
+			i: $i + 1
+		end
+	elseif $k == $enum.nkMapGet:
+		optimizer.scanAddrTaken $n{"targetMap"}, $funcDefs, $addrTaken
+		optimizer.scanAddrTaken $n{"targetKey"}, $funcDefs, $addrTaken
+	elseif $k == $enum.nkDel:
+		optimizer.scanAddrTaken $n{"delMap"}, $funcDefs, $addrTaken
+		optimizer.scanAddrTaken $n{"delKey"}, $funcDefs, $addrTaken
+	end
+	return 0
+end
+
+fun exprCanBeResult: @args n, curFn, ctx
+	if (optimizer.isNode $n) == 0: return 0 end
+	set k: $n{"kind"}
+	if ($k == $enum.nkLiteral) or ($k == $enum.nkFloatLit) or ($k == $enum.nkBinaryOp) or ($k == $enum.nkInfix) or ($k == $enum.nkMapLit) or ($k == $enum.nkInput):
+		return 0
+	elseif $k == $enum.nkBracket:
+		set ch: $n{"children"}
+		if (sizeof $ch) == 0: return 0 end
+		set first: $ch{0}
+		if (optimizer.isNode $first) == 0: return 0 end
+		set fk: $first{"kind"}
+		if ($fk == $enum.nkFloatLit) or ($fk == $enum.nkMapLit) or ($fk == $enum.nkBracket): return 0 end
+		if $fk == $enum.nkLiteral:
+			if $first{"isString"} == 0: return 0 end
+			set sv: $first{"strVal"}
+			if ($sv == "ok") or ($sv == "error"): return 1 end
+			return 0
+		end
+		return 1
+	elseif $k == $enum.nkVarRef:
+		set rn: $n{"refName"}
+		set funcDefs: $ctx{"funcDefs"}
+		if $curFn != "":
+			set fnode: $funcDefs{$curFn}
+			if (optimizer.isNode $fnode) == 1:
+				set fargs: $fnode{"fnArgs"}
+				set na: sizeof $fargs
+				set pflags: $ctx{"paramRes"}{$curFn}
+				set lmap: $ctx{"localRes"}{$curFn}
+				set lknown: $ctx{"localKnown"}{$curFn}
+				set i: 0
+				while $i < $na:
+					if $fargs{$i} == $rn:
+						if $pflags{$i} == 1: return 1 end
+						if $lmap{$rn} == 1: return 1 end
+						return 0
+					end
+					i: $i + 1
+				end
+				if $lknown{$rn} == 1:
+					return $lmap{$rn}
+				end
+			end
+		end
+		if $ctx{"globalKnown"}{$rn} == 1:
+			return $ctx{"globalRes"}{$rn}
+		end
+		return 1
+	elseif ($k == $enum.nkCall) or ($k == $enum.nkCommand):
+		set cn: $n{"callName"}
+		if $ctx{"builtins"}{$cn} == 1: return 0 end
+		if (optimizer.isNode $ctx{"funcDefs"}{$cn}) == 1:
+			return $ctx{"canRet"}{$cn}
+		end
+		return 1
+	end
+	return 1
+end
+
+fun analyzeStmt: @args n, curFn, ctx
+	if (optimizer.isNode $n) == 0: return 0 end
+	set k: $n{"kind"}
+	if $k == $enum.nkProgram:
+		set st: $n{"stmts"}
+		set ln: sizeof $st
+		set i: 0
+		while $i < $ln:
+			set s: $st{$i}
+			if (optimizer.isNode $s) == 1:
+				if $s{"kind"} == $enum.nkFunction:
+					optimizer.analyzeStmt $s{"fnBody"}, $s{"fnName"}, $ctx
+				else:
+					optimizer.analyzeStmt $s, "", $ctx
+				end
+			end
+			i: $i + 1
+		end
+	elseif $k == $enum.nkBlock:
+		set bs: $n{"blockStmts"}
+		set ln: sizeof $bs
+		set i: 0
+		while $i < $ln:
+			optimizer.analyzeStmt $bs{$i}, $curFn, $ctx
+			i: $i + 1
+		end
+	elseif $k == $enum.nkVarDecl:
+		optimizer.analyzeStmt $n{"varValue"}, $curFn, $ctx
+		set vn: $n{"varName"}
+		if $curFn != "":
+			set lk: $ctx{"localKnown"}{$curFn}
+			set lm: $ctx{"localRes"}{$curFn}
+			lk{$vn}: 1
+			if (optimizer.exprCanBeResult $n{"varValue"}, $curFn, $ctx) == 1 and $lm{$vn} == 0:
+				lm{$vn}: 1
+				ctx{"changed"}: 1
+			end
+		else:
+			set gk: $ctx{"globalKnown"}
+			set gm: $ctx{"globalRes"}
+			gk{$vn}: 1
+			if (optimizer.exprCanBeResult $n{"varValue"}, $curFn, $ctx) == 1 and $gm{$vn} == 0:
+				gm{$vn}: 1
+				ctx{"changed"}: 1
+			end
+		end
+	elseif $k == $enum.nkGlobalDecl:
+		optimizer.analyzeStmt $n{"varValue"}, $curFn, $ctx
+		set vn: $n{"varName"}
+		set gk: $ctx{"globalKnown"}
+		set gm: $ctx{"globalRes"}
+		gk{$vn}: 1
+		if (optimizer.exprCanBeResult $n{"varValue"}, $curFn, $ctx) == 1 and $gm{$vn} == 0:
+			gm{$vn}: 1
+			ctx{"changed"}: 1
+		end
+	elseif $k == $enum.nkAssignment:
+		optimizer.analyzeStmt $n{"varValue"}, $curFn, $ctx
+		if (optimizer.exprCanBeResult $n{"varValue"}, $curFn, $ctx) == 1:
+			set vn: $n{"varName"}
+			set handled: 0
+			if $curFn != "":
+				set lk: $ctx{"localKnown"}{$curFn}
+				set lm: $ctx{"localRes"}{$curFn}
+				if $lk{$vn} == 1:
+					handled: 1
+					if $lm{$vn} == 0:
+						lm{$vn}: 1
+						ctx{"changed"}: 1
+					end
+				else:
+					set fnode: $ctx{"funcDefs"}{$curFn}
+					if (optimizer.isNode $fnode) == 1:
+						set fargs: $fnode{"fnArgs"}
+						set na: sizeof $fargs
+						set pf: $ctx{"paramRes"}{$curFn}
+						set i: 0
+						while $i < $na:
+							if $fargs{$i} == $vn:
+								handled: 1
+								if $pf{$i} == 0:
+									pf{$i}: 1
+									ctx{"changed"}: 1
+								end
+							end
+							i: $i + 1
+						end
+					end
+				end
+			end
+			if $handled == 0:
+				set gk: $ctx{"globalKnown"}
+				set gm: $ctx{"globalRes"}
+				gk{$vn}: 1
+				if $gm{$vn} == 0:
+					gm{$vn}: 1
+					ctx{"changed"}: 1
+				end
+			end
+		end
+	elseif $k == $enum.nkDestructDecl:
+		optimizer.analyzeStmt $n{"destructVal"}, $curFn, $ctx
+		if $curFn != "":
+			set lk: $ctx{"localKnown"}{$curFn}
+			set lm: $ctx{"localRes"}{$curFn}
+			set dnames: $n{"destructNames"}
+			set nd: sizeof $dnames
+			set i: 0
+			while $i < $nd:
+				set dn: $dnames{$i}
+				lk{$dn}: 1
+				if $lm{$dn} == 0:
+					lm{$dn}: 1
+					ctx{"changed"}: 1
+				end
+				i: $i + 1
+			end
+		end
+	elseif $k == $enum.nkReturn:
+		optimizer.analyzeStmt $n{"returnVal"}, $curFn, $ctx
+		if $curFn != "":
+			set cr: $ctx{"canRet"}
+			if $cr{$curFn} == 0:
+				if (optimizer.exprCanBeResult $n{"returnVal"}, $curFn, $ctx) == 1:
+					cr{$curFn}: 1
+					ctx{"changed"}: 1
+				end
+			end
+		end
+	elseif $k == $enum.nkIf:
+		optimizer.analyzeStmt $n{"condition"}, $curFn, $ctx
+		optimizer.analyzeStmt $n{"thenBranch"}, $curFn, $ctx
+		optimizer.analyzeStmt $n{"elseBranch"}, $curFn, $ctx
+	elseif $k == $enum.nkWhile:
+		optimizer.analyzeStmt $n{"whileCondition"}, $curFn, $ctx
+		optimizer.analyzeStmt $n{"whileBody"}, $curFn, $ctx
+	elseif $k == $enum.nkLoop:
+		set la: $n{"loopArgs"}
+		set ln: sizeof $la
+		if $curFn != "" and $ln > 0:
+			set l0: $la{0}
+			if (optimizer.isNode $l0) == 1:
+				set lk: $ctx{"localKnown"}{$curFn}
+				if $l0{"kind"} == $enum.nkVarRef:
+					lk{$l0{"refName"}}: 1
+				elseif $l0{"kind"} == $enum.nkLiteral:
+					lk{$l0{"strVal"}}: 1
+				end
+			end
+		end
+		set i: 0
+		while $i < $ln:
+			optimizer.analyzeStmt $la{$i}, $curFn, $ctx
+			i: $i + 1
+		end
+		optimizer.analyzeStmt $n{"loopBody"}, $curFn, $ctx
+	elseif $k == $enum.nkForeachFile:
+		if $curFn != "":
+			set lk: $ctx{"localKnown"}{$curFn}
+			lk{$n{"fileLoopVar"}}: 1
+		end
+		optimizer.analyzeStmt $n{"fileLoopTarget"}, $curFn, $ctx
+		optimizer.analyzeStmt $n{"fileLoopBody"}, $curFn, $ctx
+	elseif $k == $enum.nkForeachMap:
+		if $curFn != "":
+			set lk: $ctx{"localKnown"}{$curFn}
+			set lm: $ctx{"localRes"}{$curFn}
+			set mk: $n{"mapLoopKey"}
+			if $mk != "": lk{$mk}: 1 end
+			set mv: $n{"mapLoopVal"}
+			if $mv != "":
+				lk{$mv}: 1
+				if $lm{$mv} == 0:
+					lm{$mv}: 1
+					ctx{"changed"}: 1
+				end
+			end
+		end
+		optimizer.analyzeStmt $n{"mapLoopTarget"}, $curFn, $ctx
+		optimizer.analyzeStmt $n{"mapLoopBody"}, $curFn, $ctx
+	elseif $k == $enum.nkMatch:
+		optimizer.analyzeStmt $n{"matchTarget"}, $curFn, $ctx
+		set brs: $n{"matchBranches"}
+		set ln: sizeof $brs
+		set i: 0
+		while $i < $ln:
+			set b: $brs{$i}
+			if (optimizer.isNode $b) == 1:
+				optimizer.analyzeStmt $b{"branchCond"}, $curFn, $ctx
+				optimizer.analyzeStmt $b{"branchBody"}, $curFn, $ctx
+			end
+			i: $i + 1
+		end
+	elseif ($k == $enum.nkCall) or ($k == $enum.nkCommand):
+		set ca: $n{"callArgs"}
+		set ln: sizeof $ca
+		set i: 0
+		while $i < $ln:
+			optimizer.analyzeStmt $ca{$i}, $curFn, $ctx
+			i: $i + 1
+		end
+		set cn: $n{"callName"}
+		set fdef: $ctx{"funcDefs"}{$cn}
+		if (optimizer.isNode $fdef) == 1:
+			set pf: $ctx{"paramRes"}{$cn}
+			set pn: sizeof $pf
+			i: 0
+			while ($i < $ln) and ($i < $pn):
+				if $pf{$i} == 0:
+					if (optimizer.exprCanBeResult $ca{$i}, $curFn, $ctx) == 1:
+						pf{$i}: 1
+						ctx{"changed"}: 1
+					end
+				end
+				i: $i + 1
+			end
+		end
+	elseif $k == $enum.nkCallDynamic:
+		optimizer.analyzeStmt $n{"callTarget"}, $curFn, $ctx
+		set ca: $n{"callArgs"}
+		set ln: sizeof $ca
+		set i: 0
+		while $i < $ln:
+			optimizer.analyzeStmt $ca{$i}, $curFn, $ctx
+			i: $i + 1
+		end
+	elseif ($k == $enum.nkBinaryOp) or ($k == $enum.nkInfix):
+		optimizer.analyzeStmt $n{"left"}, $curFn, $ctx
+		optimizer.analyzeStmt $n{"right"}, $curFn, $ctx
+	elseif $k == $enum.nkBracket:
+		set ch: $n{"children"}
+		set ln: sizeof $ch
+		set i: 0
+		while $i < $ln:
+			optimizer.analyzeStmt $ch{$i}, $curFn, $ctx
+			i: $i + 1
+		end
+	elseif $k == $enum.nkMapLit:
+		set ks: $n{"mapKeys"}
+		set nk: sizeof $ks
+		set i: 0
+		while $i < $nk:
+			optimizer.analyzeStmt $ks{$i}, $curFn, $ctx
+			i: $i + 1
+		end
+		set vs: $n{"mapValues"}
+		set nv: sizeof $vs
+		i: 0
+		while $i < $nv:
+			optimizer.analyzeStmt $vs{$i}, $curFn, $ctx
+			i: $i + 1
+		end
+	elseif $k == $enum.nkMapGet:
+		optimizer.analyzeStmt $n{"targetMap"}, $curFn, $ctx
+		optimizer.analyzeStmt $n{"targetKey"}, $curFn, $ctx
+	elseif $k == $enum.nkDel:
+		optimizer.analyzeStmt $n{"delMap"}, $curFn, $ctx
+		optimizer.analyzeStmt $n{"delKey"}, $curFn, $ctx
+	end
+	return 0
+end
+
+fun applyElision: @args n, funcDefs, canRet
+	if (optimizer.isNode $n) == 0: return 0 end
+	set k: $n{"kind"}
+	if $k == $enum.nkProgram:
+		set st: $n{"stmts"}
+		set ln: sizeof $st
+		set i: 0
+		while $i < $ln:
+			optimizer.applyElision $st{$i}, $funcDefs, $canRet
+			i: $i + 1
+		end
+	elseif $k == $enum.nkBlock:
+		set bs: $n{"blockStmts"}
+		set ln: sizeof $bs
+		set i: 0
+		while $i < $ln:
+			optimizer.applyElision $bs{$i}, $funcDefs, $canRet
+			i: $i + 1
+		end
+	elseif $k == $enum.nkFunction:
+		optimizer.applyElision $n{"fnBody"}, $funcDefs, $canRet
+	elseif ($k == $enum.nkVarDecl) or ($k == $enum.nkGlobalDecl) or ($k == $enum.nkAssignment):
+		optimizer.applyElision $n{"varValue"}, $funcDefs, $canRet
+	elseif $k == $enum.nkDestructDecl:
+		optimizer.applyElision $n{"destructVal"}, $funcDefs, $canRet
+	elseif $k == $enum.nkReturn:
+		optimizer.applyElision $n{"returnVal"}, $funcDefs, $canRet
+	elseif $k == $enum.nkIf:
+		optimizer.applyElision $n{"condition"}, $funcDefs, $canRet
+		optimizer.applyElision $n{"thenBranch"}, $funcDefs, $canRet
+		optimizer.applyElision $n{"elseBranch"}, $funcDefs, $canRet
+	elseif $k == $enum.nkWhile:
+		optimizer.applyElision $n{"whileCondition"}, $funcDefs, $canRet
+		optimizer.applyElision $n{"whileBody"}, $funcDefs, $canRet
+	elseif $k == $enum.nkLoop:
+		set la: $n{"loopArgs"}
+		set ln: sizeof $la
+		set i: 0
+		while $i < $ln:
+			optimizer.applyElision $la{$i}, $funcDefs, $canRet
+			i: $i + 1
+		end
+		optimizer.applyElision $n{"loopBody"}, $funcDefs, $canRet
+	elseif $k == $enum.nkForeachFile:
+		optimizer.applyElision $n{"fileLoopTarget"}, $funcDefs, $canRet
+		optimizer.applyElision $n{"fileLoopBody"}, $funcDefs, $canRet
+	elseif $k == $enum.nkForeachMap:
+		optimizer.applyElision $n{"mapLoopTarget"}, $funcDefs, $canRet
+		optimizer.applyElision $n{"mapLoopBody"}, $funcDefs, $canRet
+	elseif $k == $enum.nkMatch:
+		optimizer.applyElision $n{"matchTarget"}, $funcDefs, $canRet
+		set brs: $n{"matchBranches"}
+		set ln: sizeof $brs
+		set i: 0
+		while $i < $ln:
+			set b: $brs{$i}
+			if (optimizer.isNode $b) == 1:
+				optimizer.applyElision $b{"branchCond"}, $funcDefs, $canRet
+				optimizer.applyElision $b{"branchBody"}, $funcDefs, $canRet
+			end
+			i: $i + 1
+		end
+	elseif ($k == $enum.nkCall) or ($k == $enum.nkCommand):
+		set ca: $n{"callArgs"}
+		set ln: sizeof $ca
+		set i: 0
+		while $i < $ln:
+			optimizer.applyElision $ca{$i}, $funcDefs, $canRet
+			i: $i + 1
+		end
+		set cn: $n{"callName"}
+		if (optimizer.isNode $funcDefs{$cn}) == 1 and $canRet{$cn} == 0:
+			n{"autoUnwrap"}: 1
+		end
+	elseif $k == $enum.nkCallDynamic:
+		optimizer.applyElision $n{"callTarget"}, $funcDefs, $canRet
+		set ca: $n{"callArgs"}
+		set ln: sizeof $ca
+		set i: 0
+		while $i < $ln:
+			optimizer.applyElision $ca{$i}, $funcDefs, $canRet
+			i: $i + 1
+		end
+	elseif ($k == $enum.nkBinaryOp) or ($k == $enum.nkInfix):
+		optimizer.applyElision $n{"left"}, $funcDefs, $canRet
+		optimizer.applyElision $n{"right"}, $funcDefs, $canRet
+	elseif $k == $enum.nkBracket:
+		set ch: $n{"children"}
+		set ln: sizeof $ch
+		set i: 0
+		while $i < $ln:
+			optimizer.applyElision $ch{$i}, $funcDefs, $canRet
+			i: $i + 1
+		end
+	elseif $k == $enum.nkMapLit:
+		set ks: $n{"mapKeys"}
+		set nk: sizeof $ks
+		set i: 0
+		while $i < $nk:
+			optimizer.applyElision $ks{$i}, $funcDefs, $canRet
+			i: $i + 1
+		end
+		set vs: $n{"mapValues"}
+		set nv: sizeof $vs
+		i: 0
+		while $i < $nv:
+			optimizer.applyElision $vs{$i}, $funcDefs, $canRet
+			i: $i + 1
+		end
+	elseif $k == $enum.nkMapGet:
+		optimizer.applyElision $n{"targetMap"}, $funcDefs, $canRet
+		optimizer.applyElision $n{"targetKey"}, $funcDefs, $canRet
+	elseif $k == $enum.nkDel:
+		optimizer.applyElision $n{"delMap"}, $funcDefs, $canRet
+		optimizer.applyElision $n{"delKey"}, $funcDefs, $canRet
+	end
+	return 0
+end
+
+fun elideAutoUnwrap: @args prog
+	if (optimizer.isNode $prog) == 0: return 0 end
+	set funcDefs: ()
+	set funcDup: ()
+	set canRet: ()
+	set paramRes: ()
+	set localRes: ()
+	set localKnown: ()
+	set globalRes: ()
+	set globalKnown: ()
+
+	set stmts: $prog{"stmts"}
+	set n: sizeof $stmts
+	set i: 0
+	while $i < $n:
+		set s: $stmts{$i}
+		if (optimizer.isNode $s) == 1:
+			if $s{"kind"} == $enum.nkFunction:
+				set fn: $s{"fnName"}
+				if (optimizer.isNode $funcDefs{$fn}) == 1:
+					funcDup{$fn}: 1
+				end
+				funcDefs{$fn}: $s
+				canRet{$fn}: 0
+				set pf: []
+				set fargs: $s{"fnArgs"}
+				set na: sizeof $fargs
+				set j: 0
+				while $j < $na:
+					pf{$j}: $s{"fnExpo"}
+					j: $j + 1
+				end
+				paramRes{$fn}: $pf
+				localRes{$fn}: ()
+				localKnown{$fn}: ()
+			elseif $s{"kind"} == $enum.nkGlobalDecl:
+				globalKnown{$s{"varName"}}: 1
+				globalRes{$s{"varName"}}: 0
+			end
+		end
+		i: $i + 1
+	end
+
+	set addrTaken: ()
+	optimizer.scanAddrTaken $prog, $funcDefs, $addrTaken
+
+	i: 0
+	while $i < $n:
+		set s: $stmts{$i}
+		if (optimizer.isNode $s) == 1 and $s{"kind"} == $enum.nkFunction:
+			set fn: $s{"fnName"}
+			if $addrTaken{$fn} == 1:
+				set pf: $paramRes{$fn}
+				set np: sizeof $pf
+				set j: 0
+				while $j < $np:
+					pf{$j}: 1
+					j: $j + 1
+				end
+			end
+			if $funcDup{$fn} == 1:
+				canRet{$fn}: 1
+			end
+		end
+		i: $i + 1
+	end
+
+	set ctx: (
+		"funcDefs": $funcDefs,
+		"canRet": $canRet,
+		"paramRes": $paramRes,
+		"localRes": $localRes,
+		"localKnown": $localKnown,
+		"globalRes": $globalRes,
+		"globalKnown": $globalKnown,
+		"builtins": (optimizer.makeBuiltinSet),
+		"changed": 0
+	)
+
+	set iter: 0
+	while $iter < 16:
+		ctx{"changed"}: 0
+		optimizer.analyzeStmt $prog, "", $ctx
+		if $ctx{"changed"} == 0: break end
+		iter: $iter + 1
+	end
+
+	optimizer.applyElision $prog, $funcDefs, $canRet
+	return 0
+end
+
+fun optimize: @args prog
+	if (optimizer.isNode $prog) == 0: return $prog end
+	set constFuncs: optimizer.collectConstFuncs $prog
+	set current: optimizer.optimizePass $prog, $constFuncs
+	current: optimizer.optimizePass $current, $constFuncs
+	optimizer.shakeProgram $current
+	optimizer.elideAutoUnwrap $current
+	return $current
+end

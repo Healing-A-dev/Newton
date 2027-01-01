@@ -130,6 +130,7 @@ proc initChecks*() =
   functionRegistry["__string_char"]       = (minArgs: 1, maxArgs: 1)
   functionRegistry["__proc_sleep_ms"]     = (minArgs: 1, maxArgs: 1)
   functionRegistry["proc_wait_nohang"]    = (minArgs: 1, maxArgs: 1)
+  functionRegistry["__proc_wait_status"]  = (minArgs: 1, maxArgs: 1)
   functionRegistry["__alloc_array"]       = (minArgs: 1, maxArgs: 1)
   functionRegistry["input"]               = (minArgs: 0, maxArgs: 0)
   functionRegistry["sys_argc"]            = (minArgs: 0, maxArgs: 0)

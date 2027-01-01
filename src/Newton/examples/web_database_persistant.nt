@@ -14,6 +14,7 @@ fun save_db:
         set k: $db_keys{$i}
         set v: $db{$k}
         content: $content << $k << "=" << $v << "\n"
+        content: $content << $k << "=" << $v << "\n"
         i: $i + 1
     end
 
@@ -25,8 +26,8 @@ fun save_db:
 end
 
 fun load_db:
-    set fd: fopen "db.txt", "r"
-    if $fd < 0:
+    set fd: @capture fopen "db.txt", "r"
+    if @isError $fd:
         @println terminal.warning "[*] No existing database found. Starting fresh."
         return
     end
@@ -75,8 +76,8 @@ end
 
 ; --- TEMPLATE GENERATOR ---
 fun ensure_template_html:
-    set fd: fopen "index.html", "r"
-    if $fd > 0:
+    set fd: @capture fopen "index.html", "r"
+    if not @isError $fd:
         fclose $fd
         return
     end
@@ -263,9 +264,9 @@ fun main:
     load_db
     ensure_template_html
 
-    @println terminal.text $terminal.BLUE, "[*] Running on http://localhost:" << $port
+    @println terminal.text $terminal.BLUE, "[*] Running on http://localhost:" << (string $port)
 
-    set server: web.new 0
+    set server: web.new
     web.bind $server, $port
     web.listen $server
 

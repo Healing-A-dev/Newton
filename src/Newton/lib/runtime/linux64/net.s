@@ -20,9 +20,15 @@ runtime_net_recv:
     movq $1, 0(%rax); add $8, %rax; mov %rax, %rsi
     mov %rbx, %rdi; mov $0, %rax; mov $1024, %rdx; syscall
     cmp $0, %rax; jl .Lrecv_err
-    movb $0, (%rsi, %rax, 1); mov %rsi, %rax
+    movb $0, (%rsi, %rax, 1)
+    lea 1(%rax), %rcx
+    shl $8, %rcx
+    or $1, %rcx
+    mov %rcx, -8(%rsi)
+    mov %rsi, %rax
     pop %rbx; leave; ret
 .Lrecv_err:
+    movq $257, -8(%rsi)
     movb $0, (%rsi); mov %rsi, %rax; pop %rbx; leave; ret
 
 .global runtime_net_send

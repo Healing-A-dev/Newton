@@ -32,7 +32,34 @@ sys_exec:
     mov %rsp, %rbp
     push %rbx
     push %r12
+    push %r13
+    sub $8, %rsp
+
+    test %rdi, %rdi
+    jz .Lexec_fail
+    test $1, %rdi
+    jnz .Lexec_fail
+
     mov %rdi, %r12
+    movzbl -8(%rdi), %eax
+    cmp $5, %eax
+    jne .Lexec_cmd_ready
+
+    # Materialize null-terminated copy of type-5 string slice
+    mov 0(%rdi), %rbx
+    mov 8(%rdi), %r13
+    lea 1(%r13), %rdi
+    call _malloc
+    mov %rax, %r12
+    mov %r12, %rdi
+    mov %rbx, %rsi
+    mov %r13, %rcx
+    cld
+    rep movsb
+    movb $0, (%rdi)
+
+.Lexec_cmd_ready:
+    # Build argv = ["/bin/sh", "-c", cmd, NULL]
     push $0
     push %r12
 
@@ -44,18 +71,30 @@ sys_exec:
 
     lea .Lstr_bin_sh(%rip), %rdi
     mov %rsp, %rsi
+
+    # envp starts at __sys_argv + (__argc + 1) * 8 (skipping trailing NULL of argv)
+    mov __sys_argv(%rip), %rcx
+    test %rcx, %rcx
+    jz .Lexec_empty_env
     mov __argc(%rip), %rax
     inc %rax
-    inc %rax
-    mov __sys_argv(%rip), %rcx
     lea (%rcx, %rax, 8), %rdx
+    jmp .Lexec_syscall
+
+.Lexec_empty_env:
+    lea 24(%rsp), %rdx
+
+.Lexec_syscall:
     mov $59, %rax
     syscall
 
-    pop %rax
-    pop %rax
-    pop %rax
-    pop %rax
+    add $32, %rsp
+.Lexec_fail:
+    mov $-1, %rax
+    shl $1, %rax
+    or $1, %rax
+    add $8, %rsp
+    pop %r13
     pop %r12
     pop %rbx
     leave
@@ -79,8 +118,8 @@ sys_getenv:
     jz .Lenv_not_found
 
     mov %rbx, %r13
-    mov -8(%rbx), %rcx
-    cmp $5, %rcx
+    movzbl -8(%rbx), %ecx
+    cmp $5, %ecx
     jne .Lenv_key_ok
 
     mov 0(%rbx), %r13

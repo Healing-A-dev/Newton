@@ -103,7 +103,10 @@ newton_getline:
     call _malloc
 
     pop %r10
-    movq $1, 0(%rax)
+    lea 1(%r10), %rcx
+    shl $8, %rcx
+    or $1, %rcx
+    mov %rcx, 0(%rax)
     add $8, %rax
     mov %r10, %rcx
     test %rcx, %rcx
@@ -142,7 +145,7 @@ sys_write_bytes:
     mov %rcx, %r12
     test %rdx, %rdx; jz .Lwb_done
     mov %rdx, %rax; and $1, %rax; jnz .Lwb_done
-    mov -8(%rdx), %rax; cmp $3, %rax; jne .Lwb_done
+    movzbl -8(%rdx), %eax; cmp $3, %eax; jne .Lwb_done
     mov 0(%rdx), %r13
     test %r13, %r13; jz .Lwb_done
     mov 16(%rdx), %r14

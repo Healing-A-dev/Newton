@@ -20,11 +20,11 @@ print_string:
     mov $1, %rdi
 
 .Lps_valid:
-    test $1, %rdi; jnz .Lprint_int
-    mov -8(%rdi), %rax
-    cmp $1, %rax; je .Lprint_str
-    cmp $4, %rax; je .Lprint_float
-    cmp $5, %rax; je .Lprint_view
+    test $1, %dil; jnz .Lprint_int
+    movzbl -8(%rdi), %eax
+    cmp $1, %eax; je .Lprint_str
+    cmp $4, %eax; je .Lprint_float
+    cmp $5, %eax; je .Lprint_view
     jmp .Lprint_done
 
 .Lprint_int: call int_to_string; mov %rax, %rdi; jmp .Lprint_str
@@ -39,6 +39,13 @@ print_string:
 
 .Lprint_str:
     mov %rdi, %rbx
+    mov -8(%rbx), %rdx
+    shr $8, %rdx
+    test %rdx, %rdx
+    jz .Lplen_scan
+    dec %rdx
+    jmp .Lpwrite
+.Lplen_scan:
     xor %rdx, %rdx
 .Lplen: cmpb $0, (%rbx, %rdx); je .Lpwrite; inc %rdx; jmp .Lplen
 .Lpwrite: mov $1, %rax; mov $1, %rdi; mov %rbx, %rsi; syscall
@@ -75,6 +82,10 @@ read_string:
 
 .Lrs_done:
     movb $0, (%rbx, %r12)
+    lea 1(%r12), %rcx
+    shl $8, %rcx
+    or $1, %rcx
+    mov %rcx, -8(%rbx)
     mov %rbx, %rax
     pop %r12; pop %rbx; leave; ret
 
@@ -91,7 +102,10 @@ read_file:
     mov $8, %rax; mov %rbx, %rdi; mov $0, %rsi; mov $0, %rdx; syscall
     mov %r12, %rdi; add $9, %rdi; call _malloc
     mov %rax, %r13
-    movq $1, 0(%r13)
+    lea 1(%r12), %rcx
+    shl $8, %rcx
+    or $1, %rcx
+    mov %rcx, 0(%r13)
     add $8, %r13
     mov $0, %rax; mov %rbx, %rdi; mov %r13, %rsi; mov %r12, %rdx; syscall
     movb $0, (%r13, %r12)
@@ -99,7 +113,7 @@ read_file:
     mov %r13, %rax
     pop %r13; pop %r12; pop %rbx; leave; ret
 .Lread_fail:
-    mov $9, %rdi; call _malloc; movq $1, 0(%rax); add $8, %rax; movb $0, (%rax); leave; ret
+    mov $9, %rdi; call _malloc; movq $257, 0(%rax); add $8, %rax; movb $0, (%rax); leave; ret
 
 # --- WRAPPERS ---
 .global file_write
@@ -121,7 +135,12 @@ read_from_fd:
     movq $1, 0(%rax); add $8, %rax; mov %rax, -16(%rbp)
     mov $0, %rax; mov -8(%rbp), %rdi; mov -16(%rbp), %rsi; mov $4095, %rdx; syscall
     cmp $0, %rax; jl .Lread_fail
-    mov -16(%rbp), %rbx; add %rax, %rbx; movb $0, (%rbx)
+    mov -16(%rbp), %rbx
+    lea 1(%rax), %rcx
+    shl $8, %rcx
+    or $1, %rcx
+    mov %rcx, -8(%rbx)
+    add %rax, %rbx; movb $0, (%rbx)
     mov -16(%rbp), %rax; leave; ret
 
 .global file_open

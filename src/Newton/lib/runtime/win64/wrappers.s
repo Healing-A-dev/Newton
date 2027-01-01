@@ -4,6 +4,7 @@
 .extern ReadFile
 .extern CloseHandle
 .extern GetStdHandle
+.extern ExitProcess
 .extern _malloc
 
 .section .text
@@ -11,7 +12,13 @@
 # --- ALIASES ---
 .global exit_program
 exit_program:
-    jmp sys_newton_exit
+    push %rbp; mov %rsp, %rbp
+    sub $32, %rsp
+    and $-16, %rsp
+    sar $1, %rdi
+    mov %rdi, %rcx
+    call ExitProcess
+    leave; ret
 
 .global newton_init_runtime
 newton_init_runtime:
@@ -73,8 +80,8 @@ file_write:
     sar $1, %rdi
     mov %rdi, %rcx
     mov %rsi, %rbx
-    mov -8(%rbx), %rax
-    cmp $5, %rax
+    movzbl -8(%rbx), %eax
+    cmp $5, %eax
     jne .Lfw_ok
     mov 0(%rbx), %rbx
 
@@ -115,6 +122,10 @@ file_read:
     call ReadFile
 
     mov 40(%rsp), %rcx
+    lea 1(%rcx), %rdx
+    shl $8, %rdx
+    or $1, %rdx
+    mov %rdx, -8(%rbx)
     movb $0, (%rbx, %rcx)
     mov %rbx, %rax
     lea -16(%rbp), %rsp; pop %r13; pop %r12
@@ -189,5 +200,9 @@ read_string:
 
 .Lrs_done:
     movb $0, (%rbx, %rcx)
+    lea 1(%rcx), %rdx
+    shl $8, %rdx
+    or $1, %rdx
+    mov %rdx, -8(%rbx)
     mov %rbx, %rax
     leave; ret

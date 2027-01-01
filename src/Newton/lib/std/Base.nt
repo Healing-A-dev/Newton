@@ -240,7 +240,10 @@ fun fclose: @args fd
 end
 
 fun fsizeof: @args file
-	return @capture file.sizeof $file
+	set fd: file.open $file, $fmRead
+	set size: @capture file.sizeof $fd
+	file.close $fd
+	return $size
 end
 
 fun readfile: @args file

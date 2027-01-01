@@ -75,7 +75,10 @@ newton_getline:
 
 .Lgl_done_line:
     movb $0, 0(%r13, %r10)
-    movq $1, line_header(%rip)
+    lea 1(%r10), %rcx
+    shl $8, %rcx
+    or $1, %rcx
+    mov %rcx, line_header(%rip)
     lea line_buffer(%rip), %rax
     pop %r13
     pop %r12
@@ -106,7 +109,7 @@ sys_write_bytes:
     mov %rdi, %r12
     test %rsi, %rsi; jz .Lwb_done
     mov %rsi, %rax; and $1, %rax; jnz .Lwb_done
-    mov -8(%rsi), %rax; cmp $3, %rax; jne .Lwb_done
+    movzbl -8(%rsi), %eax; cmp $3, %eax; jne .Lwb_done
     mov 0(%rsi), %r13
     test %r13, %r13; jz .Lwb_done
     mov 16(%rsi), %r14

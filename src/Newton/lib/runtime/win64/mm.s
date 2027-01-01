@@ -1,7 +1,6 @@
-# --- WINDOWS MEMORY MANAGER (win_mm.s) ---
 .section .data
     .global gc_threshold
-    gc_threshold:    .quad 67108864       # Initial threshold: 64 MB
+    gc_threshold:    .quad 16777216       # Initial threshold: 16 MB (adaptive)
     .global min_heap_addr
     min_heap_addr:   .quad 0
     .global max_heap_addr
@@ -28,16 +27,24 @@
     grey_stack:      .space 2097152      # 2 MB grey stack (262,144 pointers)
     .global grey_count
     grey_count:      .quad 0
+    .global grey_overflow
+    grey_overflow:   .quad 0
     .global gc_phase
     gc_phase:        .quad 0
 
 .section .text
 .extern VirtualAlloc
+.extern VirtualFree
 
 .global _malloc
 _malloc:
-    push %rbp; mov %rsp, %rbp
-    push %rbx; push %r12; push %r13; push %r14
+    push %rbp
+    mov %rsp, %rbp
+    push %rbx
+    push %r12
+    push %r13
+    sub $8, %rsp
+
     mov __sys_stack_base(%rip), %rax
     test %rax, %rax
     jnz .Lmalloc_update_bytes
@@ -50,12 +57,13 @@ _malloc:
     add %rdi, %rax
     mov %rax, bytes_allocated(%rip)
 
-    # Trigger GC cycle if threshold exceeded
     cmp gc_threshold(%rip), %rax
     jl .Lmalloc_align
 
     push %rdi
+    sub $8, %rsp
     call gc_collect
+    add $8, %rsp
     pop %rdi
 
 .Lmalloc_align:
@@ -66,12 +74,8 @@ _malloc:
     mov $16, %rdi
 1:
     mov %rdi, %r12
-    mov %r12, %r13
-    add $16, %r13                       # 16-byte metadata header [next | size]
+    lea 16(%r12), %r13
 
-    # Segregated size-class bin lookup:
-    # Bins 0..30: exact sizes 32, 48, 64, ..., 512 (bin_idx = (r13 - 32) >> 4)
-    # Bin 31: large blocks (> 512 bytes)
     lea -32(%r13), %rax
     shr $4, %rax
     cmp $30, %rax
@@ -80,22 +84,21 @@ _malloc:
 
 .Lbin_exact:
     lea free_bins(%rip), %rdx
-    lea (%rdx, %rax, 8), %rbx           # %rbx = &free_bins[bin_idx]
+    lea (%rdx, %rax, 8), %rbx
     cmp $31, %rax
     je .Lsearch_large
 
-    # O(1) pop from exact bin
     mov (%rbx), %rax
     test %rax, %rax
     jz .Lalloc_new
     mov (%rax), %rdx
     mov %rdx, (%rbx)
     mov %rax, %rbx
-    mov %r13, 8(%rbx)                   # Store clean chunk size
-    jmp .Linit_header
+    mov %r13, 8(%rbx)
+    jmp .Linit_header_recycled
 
 .Lsearch_large:
-    mov $16, %r11                       # bound search to at most 16 hops
+    mov $16, %r11
 .Lsearch_loop:
     test %r11, %r11
     jz .Lalloc_new
@@ -105,8 +108,8 @@ _malloc:
     jz .Lalloc_new
 
     mov 8(%rax), %rcx
-    btr $62, %rcx                       # strip any freed flag
-    btr $63, %rcx                       # strip any mark bit
+    btr $62, %rcx
+    btr $63, %rcx
     cmp %r13, %rcx
     jge .Lrecycle
 
@@ -117,8 +120,8 @@ _malloc:
     mov 0(%rax), %rdx
     mov %rdx, (%rbx)
     mov %rax, %rbx
-    mov %rcx, 8(%rbx)                   # Store clean size (flags stripped)
-    jmp .Linit_header
+    mov %rcx, 8(%rbx)
+    jmp .Linit_header_recycled
 
 .Lalloc_new:
     mov current_brk(%rip), %rbx
@@ -131,10 +134,10 @@ _malloc:
 
     mov %rdi, current_brk(%rip)
     mov %r13, 8(%rbx)
-    jmp .Linit_header
+    jmp .Linit_header_fresh
 
 .Lnew_slab:
-    mov $2097152, %rsi                  # 2 MB default slab
+    mov $2097152, %rsi
     lea 16(%r13), %rcx
     cmp %rsi, %rcx
     jle .Ldo_mmap
@@ -153,7 +156,6 @@ _malloc:
     leave
     pop %rsi
 
-    # Update global heap address bounds
     mov min_heap_addr(%rip), %rdx
     test %rdx, %rdx
     jz .Lfirst_slab_min
@@ -162,8 +164,7 @@ _malloc:
 .Lfirst_slab_min:
     mov %rax, min_heap_addr(%rip)
 .Lcheck_max_bound:
-    mov %rax, %rcx
-    add %rsi, %rcx                      # rcx = slab_end
+    lea (%rax, %rsi), %rcx
     mov max_heap_addr(%rip), %rdx
     cmp %rcx, %rdx
     jae .Llink_slab
@@ -180,36 +181,40 @@ _malloc:
     mov %rcx, current_slab_end(%rip)
     mov %r13, 8(%rbx)
 
-.Linit_header:
+.Linit_header_fresh:
     mov gc_head(%rip), %rax
-    # Guard: ensure gc_head is valid before storing
-    test %rax, %rax
-    jz 1f
-    cmp min_heap_addr(%rip), %rax
-    jb .Linit_reset_head
-    cmp max_heap_addr(%rip), %rax
-    jae .Linit_reset_head
-    test $15, %rax
-    jnz .Linit_reset_head
-    jmp 1f
-.Linit_reset_head:
-    xor %rax, %rax
-1:
     mov %rax, 0(%rbx)
     mov %rbx, gc_head(%rip)
     lea 16(%rbx), %rax
-    push %rax; push %rcx; push %rdi
+    add $8, %rsp
+    pop %r13
+    pop %r12
+    pop %rbx
+    leave
+    ret
+
+.Linit_header_recycled:
+    mov gc_head(%rip), %rax
+    mov %rax, 0(%rbx)
+    mov %rbx, gc_head(%rip)
+    lea 16(%rbx), %rax
+
     mov %rax, %rdi
     mov 8(%rbx), %rcx
-    btr $62, %rcx
-    btr $63, %rcx
     sub $16, %rcx
-    xor %rax, %rax
-    rep stosb
+    shr $3, %rcx
+    push %rax
+    xor %eax, %eax
+    cld
+    rep stosq
+    pop %rax
 
-    pop %rdi; pop %rcx; pop %rax
-    pop %r14; pop %r13; pop %r12; pop %rbx
-    leave; ret
+    add $8, %rsp
+    pop %r13
+    pop %r12
+    pop %rbx
+    leave
+    ret
 
 .global _free
 _free:
@@ -219,38 +224,33 @@ _free:
     and $15, %rax
     cmp $8, %rax
     je .Lfree_user
-    sub $16, %rdi                       # Malloc pointer (chunk + 16)
+    sub $16, %rdi
     jmp .Lfree_chunk
 .Lfree_user:
-    sub $24, %rdi                       # User pointer (chunk + 24)
+    sub $24, %rdi
 .Lfree_chunk:
-    btsq $62, 8(%rdi)                   # Mark bit 62: manually freed
-    btrq $63, 8(%rdi)                   # Ensure unmark; gc_sweep reclaims to free_list_head
+    btsq $62, 8(%rdi)
+    btrq $63, 8(%rdi)
 .Lfree_done:
     ret
 
-# --- FAST HEAP POINTER VALIDATION ---
 .global is_heap_ptr
 is_heap_ptr:
     test %rdi, %rdi
     jz .Lihp_false
-    test $1, %rdi
+    test $1, %dil
     jnz .Lihp_false
 
-    # Newton user pointers are always chunk + 24, where chunk is 16-byte aligned.
-    # Therefore, (user_ptr & 15) must be 8.
     mov %rdi, %rax
-    and $15, %rax
-    cmp $8, %rax
+    and $15, %eax
+    cmp $8, %eax
     jne .Lihp_false
 
-    # O(1) global bounds check
     cmp min_heap_addr(%rip), %rdi
     jb .Lihp_false
     cmp max_heap_addr(%rip), %rdi
     jae .Lihp_false
 
-    # Verify pointer falls inside one of the allocated slabs
     mov slabs_head(%rip), %rcx
 .Lihp_loop:
     test %rcx, %rcx
@@ -261,14 +261,12 @@ is_heap_ptr:
     cmp 8(%rcx), %rdi
     jae .Lihp_next
 
-    # Check type tag at user_ptr - 8 (must be 1..7)
-    mov -8(%rdi), %rdx
-    cmp $1, %rdx
+    movzbl -8(%rdi), %edx
+    cmp $1, %edx
     jl .Lihp_next
-    cmp $7, %rdx
+    cmp $7, %edx
     jg .Lihp_next
 
-    # Check chunk size at user_ptr - 16 (size >= 32, size <= 1GB, aligned by 16)
     mov -16(%rdi), %rdx
     btr $62, %rdx
     btr $63, %rdx
@@ -276,11 +274,10 @@ is_heap_ptr:
     jl .Lihp_next
     cmp $1073741824, %rdx
     jg .Lihp_next
-    test $15, %rdx
+    test $15, %edx
     jnz .Lihp_next
 
-    # Valid user object!
-    mov $1, %rax
+    mov $1, %eax
     ret
 
 .Lihp_next:
@@ -288,7 +285,48 @@ is_heap_ptr:
     jmp .Lihp_loop
 
 .Lihp_false:
-    xor %rax, %rax
+    xor %eax, %eax
+    ret
+
+make_grey_fast:
+    test %rdi, %rdi
+    jz .Lmgf_done
+    test $1, %dil
+    jnz .Lmgf_done
+    mov %rdi, %rax
+    and $15, %eax
+    cmp $8, %eax
+    jne .Lmgf_done
+    cmp min_heap_addr(%rip), %rdi
+    jb .Lmgf_done
+    cmp max_heap_addr(%rip), %rdi
+    jae .Lmgf_done
+
+    mov -16(%rdi), %rax
+    bt $63, %rax
+    jc .Lmgf_done
+
+    btsq $63, -16(%rdi)
+
+    movzbl -8(%rdi), %eax
+    cmp $1, %eax
+    je .Lmgf_done
+    cmp $4, %eax
+    je .Lmgf_done
+    cmp $7, %eax
+    je .Lmgf_done
+
+    mov grey_count(%rip), %rdx
+    cmp $262140, %rdx
+    jge .Lmgf_overflow
+    lea grey_stack(%rip), %r8
+    mov %rdi, (%r8, %rdx, 8)
+    inc %rdx
+    mov %rdx, grey_count(%rip)
+.Lmgf_done:
+    ret
+.Lmgf_overflow:
+    movq $1, grey_overflow(%rip)
     ret
 
 .global make_grey_conservative
@@ -297,40 +335,45 @@ make_grey_conservative:
 
 .global make_grey
 make_grey:
-    push %rbp
-    mov %rsp, %rbp
     cmpq $0, gc_phase(%rip)
-    jz .Lmg_done
+    jz .Lmg_ret
     test %rdi, %rdi
-    jz .Lmg_done
-    test $1, %rdi
-    jnz .Lmg_done
+    jz .Lmg_ret
+    test $1, %dil
+    jnz .Lmg_ret
 
     push %rdi
     call is_heap_ptr
     pop %rdi
-    test %rax, %rax
-    jz .Lmg_done
+    test %eax, %eax
+    jz .Lmg_ret
 
-    # Valid heap pointer!
-    mov -16(%rdi), %rcx
-    bt $63, %rcx
-    jc .Lmg_done                        # Already marked
+    mov -16(%rdi), %rax
+    bt $63, %rax
+    jc .Lmg_ret
 
-    btsq $63, -16(%rdi)                 # Mark bit 63 in chunk size field
+    btsq $63, -16(%rdi)
 
-    # Push user pointer to grey stack
-    mov grey_count(%rip), %rcx
-    cmp $262140, %rcx
-    jge .Lmg_done                       # Safety stack overflow boundary
+    movzbl -8(%rdi), %eax
+    cmp $1, %eax
+    je .Lmg_ret
+    cmp $4, %eax
+    je .Lmg_ret
+    cmp $7, %eax
+    je .Lmg_ret
+
+    mov grey_count(%rip), %rdx
+    cmp $262140, %rdx
+    jge .Lmg_overflow
 
     lea grey_stack(%rip), %r8
-    mov %rdi, (%r8, %rcx, 8)
-    inc %rcx
-    mov %rcx, grey_count(%rip)
-
-.Lmg_done:
-    leave
+    mov %rdi, (%r8, %rdx, 8)
+    inc %rdx
+    mov %rdx, grey_count(%rip)
+.Lmg_ret:
+    ret
+.Lmg_overflow:
+    movq $1, grey_overflow(%rip)
     ret
 
 .global gc_step
@@ -347,101 +390,69 @@ gc_step:
     dec %rcx
     mov %rcx, grey_count(%rip)
     lea grey_stack(%rip), %r8
-    mov (%r8, %rcx, 8), %rdi            # rdi = object user pointer
+    mov (%r8, %rcx, 8), %rbx
 
-    mov -8(%rdi), %rdx                  # Type tag at user_ptr - 8
-    cmp $3, %rdx
+    movzbl -8(%rbx), %edx
+    cmp $3, %edx
     je .Lstep_array
-    cmp $7, %rdx
-    je .Lstep_done                      # Tag 7 data buffer is scanned via parent array
-    cmp $2, %rdx
+    cmp $2, %edx
     je .Lstep_map
-    cmp $6, %rdx
+    cmp $6, %edx
     je .Lstep_map_node
-    cmp $5, %rdx
+    cmp $5, %edx
     je .Lstep_string_view
     jmp .Lstep_done
 
 .Lstep_array:
-    # Array traversal:
-    # 0(%rdi) is length
-    # 16(%rdi) is data_ptr
-    mov 16(%rdi), %rsi                  # rsi = data_ptr
+    mov 16(%rbx), %rsi
     test %rsi, %rsi
     jz .Lstep_done
-
-    # First mark data_ptr itself so sweep preserves it
-    push %rdi
-    push %rsi
-    mov %rsi, %rdi
-    call make_grey
-    pop %rsi
-    pop %rdi
-
-    # Now mark elements inside data_ptr
-    mov 0(%rdi), %rcx                   # rcx = length
+    btsq $63, -16(%rsi)
+    mov 0(%rbx), %rcx
     test %rcx, %rcx
     jz .Lstep_done
-
 .Lsa_loop:
-    test %rcx, %rcx
-    jz .Lstep_done
     mov (%rsi), %rdi
-    test $1, %rdi
-    jnz .Lsa_skip
-    push %rcx
-    push %rsi
-    call make_grey
-    pop %rsi
-    pop %rcx
-.Lsa_skip:
+    call make_grey_fast
     add $8, %rsi
     dec %rcx
-    jmp .Lsa_loop
+    jnz .Lsa_loop
+    jmp .Lstep_done
 
 .Lstep_map:
-    mov 0(%rdi), %rsi                   # Head of map nodes
-.Lsm_loop:
+    mov -16(%rbx), %rax
+    btr $63, %rax
+    cmp $48, %rax
+    jb .Lsm_nodes
+    mov 24(%rbx), %rsi
     test %rsi, %rsi
+    jz .Lsm_nodes
+    btsq $63, -16(%rsi)
+.Lsm_nodes:
+    mov 0(%rbx), %r12
+.Lsm_loop:
+    test %r12, %r12
     jz .Lstep_done
-    push %rsi
-    mov %rsi, %rdi
-    call make_grey
-    pop %rsi
-    mov 16(%rsi), %rsi                  # Next node pointer
+    btsq $63, -16(%r12)
+    mov 0(%r12), %rdi
+    call make_grey_fast
+    mov 8(%r12), %rdi
+    call make_grey_fast
+    mov 16(%r12), %r12
     jmp .Lsm_loop
 
 .Lstep_map_node:
-    # Map node: 0(%rdi) = key, 8(%rdi) = val, 16(%rdi) = next
-    mov 0(%rdi), %rsi
-    test $1, %rsi
-    jnz .Lsmn_val
-    push %rdi
-    mov %rsi, %rdi
-    call make_grey
-    pop %rdi
-.Lsmn_val:
-    mov 8(%rdi), %rsi
-    test $1, %rsi
-    jnz .Lsmn_next
-    push %rdi
-    mov %rsi, %rdi
-    call make_grey
-    pop %rdi
-.Lsmn_next:
-    mov 16(%rdi), %rsi
-    test %rsi, %rsi
-    jz .Lstep_done
-    push %rdi
-    mov %rsi, %rdi
-    call make_grey
-    pop %rdi
+    mov 0(%rbx), %rdi
+    call make_grey_fast
+    mov 8(%rbx), %rdi
+    call make_grey_fast
+    mov 16(%rbx), %rdi
+    call make_grey_fast
     jmp .Lstep_done
 
 .Lstep_string_view:
-    # String view: 0(%rdi) points to source string buffer
-    mov 0(%rdi), %rdi
-    call make_grey
+    mov 0(%rbx), %rdi
+    call make_grey_fast
     jmp .Lstep_done
 
 .Lstep_empty:
@@ -456,110 +467,108 @@ gc_step:
 seed_roots:
     push %rbp
     mov %rsp, %rbp
-    push %rsi
     push %rbx
+    push %r12
 
-    mov __sys_stack_base(%rip), %rcx
-    mov %rsp, %rsi
+    mov __sys_stack_base(%rip), %r12
+    mov %rsp, %rbx
 
 .Lseed_loop:
-    cmp %rsi, %rcx
+    cmp %rbx, %r12
     jbe .Lseed_done
-
-    mov (%rsi), %rdi
-    test $1, %rdi
+    mov (%rbx), %rdi
+    test $1, %dil
     jnz .Lseed_next
     test %rdi, %rdi
     jz .Lseed_next
-
-    push %rsi
-    push %rcx
     call make_grey
-    pop %rcx
-    pop %rsi
 
 .Lseed_next:
-    add $8, %rsi
+    add $8, %rbx
     jmp .Lseed_loop
 
 .Lseed_done:
-    # --- Scan Global Variables Table (.data section before gc_threshold) ---
-    lea gc_threshold(%rip), %rcx        # rcx = end of user globals (.data section)
-    mov %rcx, %rsi
-    sub $32768, %rsi                    # Scan up to 32 KB of globals table
+    lea gc_threshold(%rip), %r12
+    mov %r12, %rbx
+    sub $32768, %rbx
 
 .Lseed_globals_loop:
-    cmp %rsi, %rcx
+    cmp %rbx, %r12
     jbe .Lseed_all_done
-    mov (%rsi), %rdi
-    test $1, %rdi
+    mov (%rbx), %rdi
+    test $1, %dil
     jnz .Lseed_globals_next
     test %rdi, %rdi
     jz .Lseed_globals_next
-
-    push %rsi
-    push %rcx
     call make_grey
-    pop %rcx
-    pop %rsi
 
 .Lseed_globals_next:
-    add $8, %rsi
+    add $8, %rbx
     jmp .Lseed_globals_loop
 
 .Lseed_all_done:
+    pop %r12
     pop %rbx
-    pop %rsi
     leave
     ret
 
-# --- SWEEP STAGE ---
+.Lfree_large_slab:
+    lea slabs_head(%rip), %r8
+.Lfls_find:
+    mov (%r8), %r9
+    test %r9, %r9
+    jz .Lfls_do_unmap
+    cmp %rdi, %r9
+    je .Lfls_unlink
+    mov %r9, %r8
+    jmp .Lfls_find
+.Lfls_unlink:
+    mov 0(%r9), %r10
+    mov %r10, (%r8)
+    mov 8(%r9), %r10
+    cmp current_slab_end(%rip), %r10
+    jne .Lfls_do_unmap
+    movq $0, current_brk(%rip)
+    movq $0, current_slab_end(%rip)
+.Lfls_do_unmap:
+    push %rbp; mov %rsp, %rbp
+    and $-16, %rsp
+    sub $32, %rsp
+    mov %rdi, %rcx
+    xor %edx, %edx
+    mov $0x8000, %r8d                   # MEM_RELEASE
+    call VirtualFree
+    leave
+    ret
+
 .global gc_sweep
 gc_sweep:
     push %rbp
     mov %rsp, %rbp
     push %rbx
     push %r12
-    xor %r12, %r12                      # r12 = live_bytes
+    xor %r12, %r12
     lea gc_head(%rip), %rbx
 
 .Lsweep_loop:
-    mov 0(%rbx), %rax
+    mov (%rbx), %rax
     test %rax, %rax
     jz .Lsweep_done
 
-    # Validate that rax is a valid heap chunk
-    cmp min_heap_addr(%rip), %rax
-    jb .Lsweep_corrupt
-    cmp max_heap_addr(%rip), %rax
-    jae .Lsweep_corrupt
-    test $15, %rax
-    jnz .Lsweep_corrupt
-
-    mov 8(%rax), %rcx                   # size + flags
+    mov 8(%rax), %rcx
     bt $63, %rcx
-    jc .Lsweep_unmark                   # Object is marked (alive!)
+    jc .Lsweep_unmark
 
-    # Object is dead (or was marked dead by _free via bit 62).
-    # Unlink from gc_head
     mov 0(%rax), %rdx
-    test %rdx, %rdx
-    jz .Lsweep_unlink_ok
-    cmp min_heap_addr(%rip), %rdx
-    jb .Lsweep_corrupt_next
-    cmp max_heap_addr(%rip), %rdx
-    jae .Lsweep_corrupt_next
-    test $15, %rdx
-    jnz .Lsweep_corrupt_next
-
-.Lsweep_unlink_ok:
     mov %rdx, (%rbx)
 
-    # Clean flags and add to segregated free_bins
     btr $62, %rcx
     btr $63, %rcx
-    mov %rcx, 8(%rax)
 
+    cmp $2097136, %rcx
+    ja .Lsweep_return_os
+
+    mov %rcx, 8(%rax)
     lea -32(%rcx), %r8
     shr $4, %r8
     cmp $30, %r8
@@ -574,41 +583,23 @@ gc_sweep:
     mov %rax, (%r9)
     jmp .Lsweep_loop
 
-.Lsweep_corrupt_next:
-    movq $0, (%rbx)                     # Safely truncate corrupt next link
-    btr $62, %rcx
-    btr $63, %rcx
-    mov %rcx, 8(%rax)
-    lea -32(%rcx), %r8
-    shr $4, %r8
-    cmp $30, %r8
-    jbe .Lsweep_corrupt_push
-    mov $31, %r8
-.Lsweep_corrupt_push:
-    lea free_bins(%rip), %r9
-    lea (%r9, %r8, 8), %r9
-    mov (%r9), %r10
-    mov %r10, 0(%rax)
-    mov %rax, (%r9)
-    jmp .Lsweep_done
-
-.Lsweep_corrupt:
-    movq $0, (%rbx)                     # Safely truncate corrupted gc_head
-    jmp .Lsweep_done
+.Lsweep_return_os:
+    lea -16(%rax), %rdi
+    call .Lfree_large_slab
+    jmp .Lsweep_loop
 
 .Lsweep_unmark:
-    btr $63, %rcx                       # Clear mark bit
-    mov %rcx, 8(%rax)                   # Store clean size
-    add %rcx, %r12                      # live_bytes += size
-    lea 0(%rax), %rbx                   # Advance rbx to &current->next
+    btr $63, %rcx
+    mov %rcx, 8(%rax)
+    add %rcx, %r12
+    lea 0(%rax), %rbx
     jmp .Lsweep_loop
 
 .Lsweep_done:
-    # Adaptive threshold: max(64MB, live_bytes * 2)
     shl $1, %r12
-    cmp $67108864, %r12
+    cmp $16777216, %r12
     jge .Lset_thresh
-    mov $67108864, %r12
+    mov $16777216, %r12
 .Lset_thresh:
     mov %r12, gc_threshold(%rip)
     movq $0, bytes_allocated(%rip)
@@ -617,7 +608,6 @@ gc_sweep:
     leave
     ret
 
-# --- FORCE FULL COLLECTION ---
 .global gc_collect
 gc_collect:
     push %rbp
@@ -636,22 +626,171 @@ gc_collect:
     push %r13
     push %r14
     push %r15
+    sub $8, %rsp
 
     movq $1, gc_phase(%rip)
     movq $0, grey_count(%rip)
+    movq $0, grey_overflow(%rip)
     call seed_roots
+
+    lea grey_stack(%rip), %r14
 
 .Lforce_mark_loop:
     mov grey_count(%rip), %rcx
     test %rcx, %rcx
-    jz .Lforce_sweep
-    call gc_step
+    jz .Lcheck_overflow
+
+    dec %rcx
+    mov %rcx, grey_count(%rip)
+    mov (%r14, %rcx, 8), %rbx
+
+    movzbl -8(%rbx), %edx
+    cmp $3, %edx
+    je .Lfm_array
+    cmp $2, %edx
+    je .Lfm_map
+    cmp $6, %edx
+    je .Lfm_map_node
+    cmp $5, %edx
+    je .Lfm_string_view
     jmp .Lforce_mark_loop
+
+.Lfm_array:
+    mov 16(%rbx), %rsi
+    test %rsi, %rsi
+    jz .Lforce_mark_loop
+    btsq $63, -16(%rsi)
+    mov 0(%rbx), %rcx
+    test %rcx, %rcx
+    jz .Lforce_mark_loop
+.Lfma_loop:
+    mov (%rsi), %rdi
+    call make_grey_fast
+    add $8, %rsi
+    dec %rcx
+    jnz .Lfma_loop
+    jmp .Lforce_mark_loop
+
+.Lfm_map:
+    mov -16(%rbx), %rax
+    btr $63, %rax
+    cmp $48, %rax
+    jb .Lfmm_nodes
+    mov 24(%rbx), %rsi
+    test %rsi, %rsi
+    jz .Lfmm_nodes
+    btsq $63, -16(%rsi)
+.Lfmm_nodes:
+    mov 0(%rbx), %r12
+.Lfmm_loop:
+    test %r12, %r12
+    jz .Lforce_mark_loop
+    btsq $63, -16(%r12)
+    mov 0(%r12), %rdi
+    call make_grey_fast
+    mov 8(%r12), %rdi
+    call make_grey_fast
+    mov 16(%r12), %r12
+    jmp .Lfmm_loop
+
+.Lfm_map_node:
+    mov 0(%rbx), %rdi
+    call make_grey_fast
+    mov 8(%rbx), %rdi
+    call make_grey_fast
+    mov 16(%rbx), %rdi
+    call make_grey_fast
+    jmp .Lforce_mark_loop
+
+.Lfm_string_view:
+    mov 0(%rbx), %rdi
+    call make_grey_fast
+    jmp .Lforce_mark_loop
+
+.Lcheck_overflow:
+    cmpq $0, grey_overflow(%rip)
+    jz .Lforce_sweep
+
+    movq $0, grey_overflow(%rip)
+    mov gc_head(%rip), %r13
+.Lovf_scan:
+    test %r13, %r13
+    jz .Lforce_mark_loop
+    mov 8(%r13), %rax
+    bt $63, %rax
+    jnc .Lovf_next
+    lea 24(%r13), %rbx
+    movzbl -8(%rbx), %edx
+    cmp $3, %edx
+    je .Lovf_array
+    cmp $2, %edx
+    je .Lovf_map
+    cmp $5, %edx
+    je .Lovf_view
+    cmp $6, %edx
+    je .Lovf_node
+    jmp .Lovf_next
+
+.Lovf_array:
+    mov 16(%rbx), %rsi
+    test %rsi, %rsi
+    jz .Lovf_next
+    btsq $63, -16(%rsi)
+    mov 0(%rbx), %rcx
+    test %rcx, %rcx
+    jz .Lovf_next
+.Lovf_arr_l:
+    mov (%rsi), %rdi
+    call make_grey_fast
+    add $8, %rsi
+    dec %rcx
+    jnz .Lovf_arr_l
+    jmp .Lovf_next
+
+.Lovf_map:
+    mov -16(%rbx), %rax
+    btr $63, %rax
+    cmp $48, %rax
+    jb .Lovf_m_nodes
+    mov 24(%rbx), %rsi
+    test %rsi, %rsi
+    jz .Lovf_m_nodes
+    btsq $63, -16(%rsi)
+.Lovf_m_nodes:
+    mov 0(%rbx), %r12
+.Lovf_m_l:
+    test %r12, %r12
+    jz .Lovf_next
+    btsq $63, -16(%r12)
+    mov 0(%r12), %rdi
+    call make_grey_fast
+    mov 8(%r12), %rdi
+    call make_grey_fast
+    mov 16(%r12), %r12
+    jmp .Lovf_m_l
+
+.Lovf_node:
+    mov 0(%rbx), %rdi
+    call make_grey_fast
+    mov 8(%rbx), %rdi
+    call make_grey_fast
+    mov 16(%rbx), %rdi
+    call make_grey_fast
+    jmp .Lovf_next
+
+.Lovf_view:
+    mov 0(%rbx), %rdi
+    call make_grey_fast
+
+.Lovf_next:
+    mov 0(%r13), %r13
+    jmp .Lovf_scan
 
 .Lforce_sweep:
     call gc_sweep
     movq $0, gc_phase(%rip)
     movq $0, grey_count(%rip)
+    add $8, %rsp
     pop %r15
     pop %r14
     pop %r13

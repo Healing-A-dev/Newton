@@ -3,6 +3,7 @@
 .extern GetEnvironmentVariableA
 .extern CreateProcessA
 .extern WaitForSingleObject
+.extern GetExitCodeProcess
 .extern CloseHandle
 .extern _malloc
 
@@ -59,8 +60,8 @@ sys_getenv:
     mov %rdi, %rax
     and $1, %rax
     jnz .Lenv_fail
-    mov -8(%rdi), %rcx
-    cmp $5, %rcx
+    movzbl -8(%rdi), %ecx
+    cmp $5, %ecx
     jne .Lenv_ok
     mov 0(%rdi), %rdi
 
@@ -78,7 +79,10 @@ sys_getenv:
     add $9, %rdi
     call _malloc
 
-    movq $1, 0(%rax)
+    lea 1(%r12), %rcx
+    shl $8, %rcx
+    or $1, %rcx
+    mov %rcx, 0(%rax)
     add $8, %rax
     mov %rax, %rdi
     lea env_buffer(%rip), %rsi
@@ -102,28 +106,59 @@ sys_getenv:
 sys_exec:
     push %rbp; mov %rsp, %rbp
     push %rbx; push %r12; push %r13; push %r14
-    sub $96, %rsp
+    sub $112, %rsp
     and $-16, %rsp
-    sar $1, %rdi
+
+    test %rdi, %rdi
+    jz .Lexec_fail
+    test $1, %rdi
+    jnz .Lexec_fail
+
     mov %rdi, %r12
+    mov $-1, %r13
+    movzbl -8(%rdi), %eax
+    cmp $5, %eax
+    jne .Lexec_prep_buf
+    mov 0(%rdi), %r12
+    mov 8(%rdi), %r13
+
+.Lexec_prep_buf:
     lea cmd_buffer(%rip), %rdi
     lea .Lcmd_prefix(%rip), %rsi
 
 .Lcopy_prefix:
     movb (%rsi), %al
     test %al, %al
-    jz .Lcopy_user
+    jz .Lcopy_user_init
     movb %al, (%rdi)
     inc %rdi; inc %rsi
     jmp .Lcopy_prefix
 
-.Lcopy_user:
+.Lcopy_user_init:
+    mov $8176, %r14
+    cmp $0, %r13
+    jl .Lcopy_user_cstr
+    cmp %r14, %r13
+    jle .Lcopy_user_slice
+    mov %r14, %r13
+
+.Lcopy_user_slice:
+    test %r13, %r13
+    jz .Lcopy_done
+    movb (%r12), %al
+    movb %al, (%rdi)
+    inc %rdi; inc %r12; dec %r13
+    jmp .Lcopy_user_slice
+
+.Lcopy_user_cstr:
+    test %r14, %r14
+    jz .Lcopy_done
     movb (%r12), %al
     test %al, %al
     jz .Lcopy_done
     movb %al, (%rdi)
-    inc %rdi; inc %r12
-    jmp .Lcopy_user
+    inc %rdi; inc %r12; dec %r14
+    jmp .Lcopy_user_cstr
 
 .Lcopy_done:
     movb $0, (%rdi)
@@ -156,6 +191,13 @@ sys_exec:
     mov $0xFFFFFFFF, %rdx
     call WaitForSingleObject
 
+    movl $0, 88(%rsp)
+    lea proc_info(%rip), %rbx
+    mov 0(%rbx), %rcx
+    lea 88(%rsp), %rdx
+    call GetExitCodeProcess
+    movl 88(%rsp), %r13d
+
     lea proc_info(%rip), %rbx
     mov 0(%rbx), %rcx
     call CloseHandle
@@ -164,11 +206,12 @@ sys_exec:
     mov 8(%rbx), %rcx
     call CloseHandle
 
-    mov $1, %rax
+    mov %r13d, %eax
+    movslq %eax, %rax
     jmp .Lexec_ret
 
 .Lexec_fail:
-    mov $0, %rax
+    mov $-1, %rax
 
 .Lexec_ret:
     shl $1, %rax
@@ -182,7 +225,7 @@ sys_argv:
     push %rbp
     mov %rsp, %rbp
     sub $32, %rsp
-    mov %rcx, %rax
+    mov %rdi, %rax
     shr $1, %rax
     inc %rax
     mov __argc(%rip), %r8
@@ -190,7 +233,7 @@ sys_argv:
     jge .Largv_out_of_bounds
 
     mov __sys_argv(%rip), %rdx
-    mov (%rdx, %rax, 8), %rcx
+    mov (%rdx, %rax, 8), %rdi
     call string_new
 
     add $32, %rsp
@@ -198,7 +241,7 @@ sys_argv:
     ret
 
 .Largv_out_of_bounds:
-    lea .Lempty_string(%rip), %rcx
+    lea .Lempty_string(%rip), %rdi
     call string_new
     add $32, %rsp
     leave

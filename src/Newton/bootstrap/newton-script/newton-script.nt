@@ -75,7 +75,6 @@ fun buildArgv:
 	return $out
 end
 
-
 fun processFunctions: @args file, start
     set depthCounter: 0
     for &line, $start, (sizeof $file), 1:
@@ -133,30 +132,32 @@ fun main:
 	    set stripped_line: stripLeadingSpaces $file{$line}
 		stripped_line: stripTrailingSpaces $stripped_line
 
-		; Add support for file linking within the source file itself
-		; <link: raylib, ncurses, ../file_name.o, etc>
-		if (string.startsWith $stripped_line, "<link:"):
-			stripped_line: string.replace $stripped_line, "<link:", ""
-			stripped_line: string.replace $stripped_line, ">", ""
+		if (sizeof $stripped_line) > 0 and not string.startsWith $stripped_line, ";":
+			; Add support for file linking within the source file itself
+			; <link: raylib, ncurses, ../file_name.o, etc>
+			if (string.startsWith $stripped_line, "<link:"):
+				stripped_line: string.replace $stripped_line, "<link:", ""
+				stripped_line: string.replace $stripped_line, ">", ""
 
-			set linker_files: string.split $stripped_line, ","
-			for &file_idx, 0, (sizeof $linker_files), 1:
-				set __file__: stripLeadingSpaces $linker_files{$file_idx}
-				__file__: stripTrailingSpaces $linker_files{$file_idx}
-				linkerFiles{(sizeof $linkerFiles)}: $__file__
+				set linker_files: string.split $stripped_line, ","
+				for &file_idx, 0, (sizeof $linker_files), 1:
+					set __file__: stripLeadingSpaces $linker_files{$file_idx}
+					__file__: stripTrailingSpaces $linker_files{$file_idx}
+					linkerFiles{(sizeof $linkerFiles)}: $__file__
+				end
+				file{$line}: ""
 			end
-			file{$line}: ""
-		end
 
-		match (string.sub $stripped_line, 0, 3):
-		    "fun" -> processFunctions $file, $line
-			"def" -> if (string.sub $stripped_line, 3, 5) == "macro":
-                processFunctions $file, $line
-            end
-            "usi" -> if (string.sub $stripped_line, 3, 2) == "ng":
-                localFunctionMacroBuffer{(sizeof $localFunctionMacroBuffer)}: $file{$line}
-                localLinesToDelete{(sizeof $localLinesToDelete)}: $line
-            end
+			match (string.sub $stripped_line, 0, 3):
+			    "fun" -> processFunctions $file, $line
+				"def" -> if (string.sub $stripped_line, 3, 5) == "macro":
+        	        processFunctions $file, $line
+        	    end
+        	    "usi" -> if (string.sub $stripped_line, 3, 2) == "ng":
+        	        localFunctionMacroBuffer{(sizeof $localFunctionMacroBuffer)}: $file{$line}
+        	        localLinesToDelete{(sizeof $localLinesToDelete)}: $line
+        	    end
+			end
 		end
 	end
 
@@ -186,8 +187,8 @@ fun main:
 	; Compiling and running code
 	os.execute "newton " << $out_filename << ".nt " << (joinList $linkerFiles, "-l ")
 	os.execute "./" << $out_filename << " " << (joinList (buildArgv), " ")
-	os.execute "rm " << $out_filename << ".nt"
-	os.execute "rm " << $out_filename
+	file.delete $out_filename << ".nt"
+	file.delete $out_filename
 end
 
 ;-----------------------|

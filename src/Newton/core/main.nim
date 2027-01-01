@@ -37,7 +37,7 @@ proc serializeToBinary(filename: string, bytecode: seq[string]) =
   defer: strm.close()
 
   strm.write("GVM")
-  strm.write(1'u8)
+  strm.write(2'u8)
   strm.write(uint32(bytecode.len))
 
   for instr in bytecode:
@@ -78,15 +78,29 @@ proc main(INPUT_FILE, OUTPUT_FILE: string, e: STATES) =
     update_argv = ""
   elif INPUT_FILE.startsWith("__@nout"):
     update_argv = "argc: (sizeof $argv)\n"
-  let source = readFileContent(INPUT_FILE) & "\n" & update_argv
+  let source = readFileContent(INPUT_FILE)
   let tokens = lex(source)
   let p = newParser(tokens)
   var astRoot = parseProgram(p)
-  astRoot = optimize(astRoot)
 
   # std::Base Injection
   if not e.noStdlib:
     injectPrelude(astRoot.stmts)
+    if update_argv != "":
+      let updAst = parseProgram(newParser(lex(update_argv)))
+      var insertIdx = astRoot.stmts.len
+      for i, s in astRoot.stmts:
+        if s != nil and s.kind == nkGlobalDecl and s.varName == "argv":
+          insertIdx = i + 1
+          break
+      if insertIdx < astRoot.stmts.len:
+        astRoot.stmts = astRoot.stmts[0 ..< insertIdx] & updAst.stmts & astRoot.stmts[insertIdx .. ^1]
+      else:
+        astRoot.stmts.add(updAst.stmts)
+
+  # Whole-program DCE, constant folding, and static auto-unwrap elision
+  if not e.noOpt:
+    astRoot = optimize(astRoot)
 
   if astRoot.stmts.len == 0:
     echo  "Warning: AST is empty! Check your source file or parser logic."
